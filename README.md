@@ -15,7 +15,7 @@ By FortyVolts. Runs as VST3, Audio Unit (Logic, GarageBand) and as an app, on ma
 1. Put it on an instrument track and drop a sound anywhere on the window: WAV, AIFF, FLAC, MP3 or OGG. From files over a minute it uses the first minute. No sound at hand? Press **Try a saw chord**.
 2. Press **UNISON**. It has already listened to your sound, so the number of voices and the detune fit it: more cents for low notes and short sounds, fewer for high notes and chords.
 3. Play it with MIDI. A note or chord plays from its own key; anything else plays at its own pitch on C3 (60).
-4. Drag the coloured lines into your DAW, or press **Export**, for a stereo 24-bit WAV.
+4. Drag the coloured lines into your DAW, or press **Export**, for a stereo 24-bit WAV. If its peaks don't fit in a file, it's turned down until they do.
 
 | | |
 |---|---|
