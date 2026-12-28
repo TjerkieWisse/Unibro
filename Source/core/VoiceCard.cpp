@@ -95,6 +95,8 @@ struct Resampler
     std::vector<float> weights;
 };
 
+constexpr float push = 0.7f; // the amplifier isn't driven as hard as the filter
+
 // Where a card's filter stands from moment to moment. Like the real thing, it doesn't start over when a new
 // key comes before it has closed: it goes on from where it is.
 struct Contour
@@ -149,7 +151,6 @@ bool runFour (const VoiceCard::Lane* lanes, int count, double rate, bool loops, 
     const Four one = Four::all (1.0f), two = Four::all (2.0f);
     const Four feedback = gather ([] (auto& c) { return c.feedback; }), in = gather ([] (auto& c) { return c.drive * (1.0f + c.feedback); });
     const Four lean = gather ([] (auto& c) { return c.lean; });
-    constexpr float push = 0.7f; // the amplifier isn't driven as hard as the filter
     const Four ampLean = gather ([] (auto& c) { return c.ampLean; }), amp = Four::all (push), ampRest = bent (ampLean);
     const Four out = gather ([] (auto& c) { const float t = std::tanh (c.ampLean); return 1.0f / (c.drive * push * (1.0f - t * t)); });
 
