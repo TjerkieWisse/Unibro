@@ -95,21 +95,27 @@ void Player::play (Note& n, float* left, float* right, int samples)
     const auto from = (int) std::floor (n.at) - margin / 2, count = (int) std::ceil (samples * n.step) + margin + 2;
     const auto to = uni::balance (s, blend, width);
     const float a = bloomBefore, b = bloom;
-    const auto& o = s.original->channels;
-    const auto& t = s.notes->channels;
+    const bool voices = to.on > 0.0f && (a > 0.0f || b > 0.0f);
     for (size_t side = 0; side < 2; ++side)
     {
-        const size_t c = std::min (side, o.size() - 1);
-        const float sides = side == 0 ? -to.sides : to.sides;
+        const size_t c = std::min (side, s.original->channels.size() - 1);
+        const auto &original = s.original->channels[c], &played = s.notes->channels[c], &lows = s.lows->channels[c];
+        const uni::Stack stack (s, to, side);
         float* mix = scratch[side].data();
+        const auto place = [&] (int i) { const int at = from + i; return n.sound->loops ? ((at % length) + length) % length : at; };
+        const auto inside = [&] (int at) { return at >= 0 && at < length; };
+        float before = voices && inside (place (-1)) ? stack[place (-1)] : 0.0f;
         for (int i = 0; i < count; ++i)
         {
-            int at = from + i;
-            if (n.sound->loops) at = ((at % length) + length) % length;
-            if (at < 0 || at >= length) { mix[i] = 0.0f; continue; }
+            const int at = place (i);
+            if (! inside (at)) { mix[i] = before = 0.0f; continue; }
             const auto j = (size_t) at;
+            mix[i] = original[j];
+            if (! voices) continue;
             const float on = a + (b - a) * juce::jlimit (0.0f, 1.0f, (float) (i - margin / 2) / (float) (samples * n.step));
-            mix[i] = o[c][j] + on * (to.notes * t[c][j] + to.middle * s.middle.channels[c][j] + sides * s.sides.channels[c][j]);
+            const float now = stack[at];
+            mix[i] += on * (to.makeup * to.warmth (now, before) - lows[j] - played[j]);
+            before = now;
         }
     }
     float out[2][chunk];

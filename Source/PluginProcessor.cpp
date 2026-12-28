@@ -35,9 +35,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout UnisonProcessor::layout()
     cents.setSkewForCentre (22.0f);
     l.add (std::make_unique<Float> (juce::ParameterID ("detune", 1), "Detune", cents, 18.0f,
                                     Attributes().withLabel ("cents").withStringFromValueFunction ([] (float v, int) { return juce::String (v, v < 10.0f && v != std::floor (v) ? 1 : 0); })));
-    l.add (std::make_unique<Float> (juce::ParameterID ("width", 1), "Width", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 80.0f, whole ("%")));
+    l.add (std::make_unique<Float> (juce::ParameterID ("width", 1), "Width", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 45.0f, whole ("%")));
     l.add (std::make_unique<Float> (juce::ParameterID ("blend", 1), "Blend", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 75.0f, whole ("%")));
-    l.add (std::make_unique<Float> (juce::ParameterID ("drift", 1), "Drift", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 20.0f, whole ("%")));
+    l.add (std::make_unique<Float> (juce::ParameterID ("analog", 1), "Analog", juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 65.0f, whole ("%")));
     l.add (std::make_unique<Float> (juce::ParameterID ("volume", 1), "Volume", juce::NormalisableRange<float> (-48.0f, 6.0f, 0.1f, 2.0f), -6.0f,
                                     Attributes().withLabel ("dB").withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1); })));
     return l;
@@ -52,14 +52,14 @@ UnisonProcessor::UnisonProcessor()
     blend = parameters.getRawParameterValue ("blend");
     width = parameters.getRawParameterValue ("width");
     volume = parameters.getRawParameterValue ("volume");
-    for (auto* id : { "voices", "detune", "drift" }) parameters.addParameterListener (id, this);
+    for (auto* id : { "voices", "detune", "analog" }) parameters.addParameterListener (id, this);
     startTimer (30);
 }
 
 UnisonProcessor::~UnisonProcessor()
 {
     stopTimer();
-    for (auto* id : { "voices", "detune", "drift" }) parameters.removeParameterListener (id, this);
+    for (auto* id : { "voices", "detune", "analog" }) parameters.removeParameterListener (id, this);
     ++wanted;
     {
         const juce::ScopedLock guard (lock);
@@ -104,7 +104,7 @@ Settings UnisonProcessor::settings() const
     Settings s;
     s.voices = juce::roundToInt (parameters.getRawParameterValue ("voices")->load());
     s.detune = parameters.getRawParameterValue ("detune")->load();
-    s.drift = parameters.getRawParameterValue ("drift")->load() / 100.0f;
+    s.analog = parameters.getRawParameterValue ("analog")->load() / 100.0f;
     s.take = take;
     return s;
 }
@@ -309,7 +309,12 @@ void UnisonProcessor::setStateInformation (const void* data, int size)
     if (data == nullptr || size <= 0) return;
     const auto state = juce::ValueTree::readFromData (data, (size_t) size);
     if (! state.hasType ("Unison") || (int) state["format"] != 1) return;
-    if (const auto s = state.getChildWithName (parameters.state.getType()); s.isValid()) parameters.replaceState (s.createCopy());
+    if (auto s = state.getChildWithName (parameters.state.getType()).createCopy(); s.isValid())
+    {
+        // From before there was an Analog dial: that project goes on sounding as clean as it did.
+        if (! s.getChildWithProperty ("id", "analog").isValid()) s.appendChild ({ "PARAM", { { "id", "analog" }, { "value", 0.0f } } }, nullptr);
+        parameters.replaceState (s);
+    }
     take = (int) state["take"];
     const auto sound = state.getChildWithName ("sound");
     if (const auto* audio = sound["audio"].getBinaryData())

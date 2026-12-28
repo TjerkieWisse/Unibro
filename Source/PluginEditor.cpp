@@ -33,7 +33,7 @@ UnisonEditor::UnisonEditor (UnisonProcessor& p) : AudioProcessorEditor (p), proc
         else processor.player.startPreview();
     };
 
-    for (auto [dial, id] : { std::pair<Dial*, const char*> { &voices, "voices" }, { &detune, "detune" }, { &width, "width" }, { &blend, "blend" }, { &drift, "drift" }, { &volume, "volume" } })
+    for (auto [dial, id] : { std::pair<Dial*, const char*> { &voices, "voices" }, { &detune, "detune" }, { &width, "width" }, { &blend, "blend" }, { &analog, "analog" }, { &volume, "volume" } })
     {
         addAndMakeVisible (*dial);
         attachments.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.parameters, id, *dial));

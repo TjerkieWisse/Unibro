@@ -188,6 +188,16 @@ void run (const juce::File& out)
     check (now.getMagnitude (0, block * 8) > 0.05f && difference (then, now) < 1.0e-4f, "a reopened project sounds the same (" + juce::String (difference (then, now), 6) + "), " + juce::String ((int) state.getSize() / 1024) + " KB");
     settle (*q);
     check (q->getView().name == "Saw A2" && q->getView().sound->stems.voices.size() == 8, "...and looks the same");
+    check (q->parameters.getRawParameterValue ("analog")->load() == 65.0f, "...with Analog where it was");
+    // A project from before there was an Analog dial.
+    auto old = juce::ValueTree::readFromData (state.getData(), state.getSize());
+    auto dials = old.getChildWithName ("settings");
+    dials.removeChild (dials.getChildWithProperty ("id", "analog"), nullptr);
+    juce::MemoryOutputStream older;
+    old.writeToStream (older);
+    q->setStateInformation (older.getData(), (int) older.getDataSize());
+    settle (*q);
+    check (q->parameters.getRawParameterValue ("analog")->load() == 0.0f && q->getView().sound->stems.drive == 0.0f, "an older project stays as clean as it was");
     q->setStateInformation ("rubbish", 7);
     juce::MemoryBlock half (state.getData(), state.getSize() / 2);
     q->setStateInformation (half.getData(), (int) half.getSize());
@@ -225,11 +235,11 @@ void run (const juce::File& out)
     snap (editor, out.getChildFile ("8-sixteen.png"));
     {
         // It has to move smoothly, so a picture has to be ready well before the screen asks for the next one.
-        // (Drawn here by the processor alone, at twice the size. On a Mac or a PC the graphics card helps.)
+        // (At twice the size, as on most Macs. GitHub's machines are slower than anyone's own.)
         const double start = juce::Time::getMillisecondCounterHiRes();
         for (int i = 0; i < 20; ++i) editor.createComponentSnapshot (editor.getLocalBounds(), true, 2.0f);
         const double each = (juce::Time::getMillisecondCounterHiRes() - start) / 20.0;
-        check (each < 100.0, "the busiest picture takes " + juce::String (each, 1) + " ms to draw");
+        check (each < 60.0, "the busiest picture takes " + juce::String (each, 1) + " ms to draw");
     }
     check (button (editor, "Export") != nullptr && button (editor, "Export")->isEnabled(), "Export is there");
 

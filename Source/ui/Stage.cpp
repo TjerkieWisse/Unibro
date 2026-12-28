@@ -268,13 +268,41 @@ void Stage::drawLine (juce::Graphics& g, const Shape& shape, float x0, float x1,
     g.strokePath (line, juce::PathStrokeType (thickness, juce::PathStrokeType::curved));
 }
 
-void Stage::paint (juce::Graphics& g)
+void Stage::drawLines (juce::Graphics& g) const
 {
     const auto c = centre();
     const float w = (float) getWidth(), rim = UnisonButton::radius, inEnd = c.x - rim - 1.0f, outStart = c.x + rim + 1.0f;
+    const float seen = smooth (arrival), open = std::max (0.0f, bloom), shut = std::min (1.0f, open);
+    // What comes in.
+    {
+        const juce::Graphics::ScopedSaveState state (g);
+        g.reduceClipRegion (juce::Rectangle<float> (0.0f, 0.0f, inEnd * seen + 1.0f, (float) getHeight()).toNearestInt());
+        drawLine (g, own, 0.0f, inEnd, 0.0f, 62.0f, 7.0f * swell, 0.0f, juce::FillType (over == -1 ? juce::Colours::white : theme::ink), over == -1 ? 1.9f : 1.5f, false);
+    }
+    // What goes out: every voice where its detune puts it, highest at the back.
+    const juce::Graphics::ScopedSaveState state (g);
+    g.reduceClipRegion (juce::Rectangle<float> (outStart, 0.0f, (w - outStart) * (0.02f + 0.98f * seen) + 1.0f, (float) getHeight()).toNearestInt());
+    const float height = juce::jmap (shut, 62.0f, juce::jlimit (16.0f, 40.0f, 2.6f * spread / count + 13.0f)), swing = open * 2.0f + 7.0f * swell;
+    const float angle = 0.5f * juce::MathConstants<float>::pi * blend; // blend: how bright the original is next to the voices
+    const auto voice = [&] (const Line& line)
+    {
+        const float bright = line.presence * std::min (1.0f, open * 1.5f) * (0.3f + 0.7f * std::sin (angle));
+        if (bright < 0.01f) return;
+        // The colours go along with the waves, slower.
+        const auto fill = theme::flowGradient ({ outStart, 0.0f }, { w, 0.0f }, 1.3 * (1.0 + line.place) + 0.4 * width * line.pan - time * 0.16, 1.3, bright);
+        drawLine (g, line.shape, outStart, w, line.place * spread * open, height, swing, line.place * 1.4f, juce::FillType (fill), over == 1 ? 1.8f : 1.4f, open > 0.05f);
+    };
+    for (auto& line : above) voice (line);
+    drawLine (g, own, outStart, w, 0.0f, height, swing, 0.0f, juce::FillType (theme::ink.withAlpha (juce::jmap (shut, 1.0f, 0.25f + 0.75f * std::cos (angle)))), over == 1 ? 1.8f : 1.4f, open > 0.05f);
+    for (auto line = below.rbegin(); line != below.rend(); ++line) voice (*line);
+}
 
+void Stage::paint (juce::Graphics& g)
+{
+    const auto c = centre();
     if (! ready())
     {
+        const float w = (float) getWidth(), rim = UnisonButton::radius, inEnd = c.x - rim - 1.0f, outStart = c.x + rim + 1.0f;
         const auto line = hover ? theme::ink : theme::faint;
         g.setColour (line);
         g.fillRect (juce::Rectangle<float> (0.0f, c.y - 0.75f, inEnd, 1.5f));
@@ -283,29 +311,17 @@ void Stage::paint (juce::Graphics& g)
     }
     else
     {
-        const float seen = smooth (arrival), open = std::max (0.0f, bloom), shut = std::min (1.0f, open);
-        // What comes in.
+        // As many pixels as the screen has here.
+        const float scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+        const int across = juce::roundToInt (std::ceil ((float) getWidth() * scale)), down = juce::roundToInt (std::ceil ((float) getHeight() * scale));
+        if (picture.getWidth() != across || picture.getHeight() != down) picture = juce::Image (juce::Image::ARGB, across, down, false, juce::SoftwareImageType());
         {
-            const juce::Graphics::ScopedSaveState state (g);
-            g.reduceClipRegion (juce::Rectangle<float> (0.0f, 0.0f, inEnd * seen + 1.0f, (float) getHeight()).toNearestInt());
-            drawLine (g, own, 0.0f, inEnd, 0.0f, 62.0f, 7.0f * swell, 0.0f, juce::FillType (over == -1 ? juce::Colours::white : theme::ink), over == -1 ? 1.9f : 1.5f, false);
+            juce::Graphics lines (picture);
+            lines.fillAll (theme::ground);
+            lines.addTransform (juce::AffineTransform::scale (scale));
+            drawLines (lines);
         }
-        // What goes out: every voice where its detune puts it, highest at the back.
-        const juce::Graphics::ScopedSaveState state (g);
-        g.reduceClipRegion (juce::Rectangle<float> (outStart, 0.0f, (w - outStart) * (0.02f + 0.98f * seen) + 1.0f, (float) getHeight()).toNearestInt());
-        const float height = juce::jmap (shut, 62.0f, juce::jlimit (16.0f, 40.0f, 2.6f * spread / count + 13.0f)), swing = open * 2.0f + 7.0f * swell;
-        const float angle = 0.5f * juce::MathConstants<float>::pi * blend; // blend: how bright the original is next to the voices
-        const auto voice = [&] (const Line& line)
-        {
-            const float bright = line.presence * std::min (1.0f, open * 1.5f) * (0.3f + 0.7f * std::sin (angle));
-            if (bright < 0.01f) return;
-            // The colours go along with the waves, slower.
-            const auto fill = theme::flowGradient ({ outStart, 0.0f }, { w, 0.0f }, 1.3 * (1.0 + line.place) + 0.4 * width * line.pan - time * 0.16, 1.3, bright);
-            drawLine (g, line.shape, outStart, w, line.place * spread * open, height, swing, line.place * 1.4f, juce::FillType (fill), over == 1 ? 1.8f : 1.4f, open > 0.05f);
-        };
-        for (auto& line : above) voice (line);
-        drawLine (g, own, outStart, w, 0.0f, height, swing, 0.0f, juce::FillType (theme::ink.withAlpha (juce::jmap (shut, 1.0f, 0.25f + 0.75f * std::cos (angle)))), over == 1 ? 1.8f : 1.4f, open > 0.05f);
-        for (auto line = below.rbegin(); line != below.rend(); ++line) voice (*line);
+        g.drawImageTransformed (picture, juce::AffineTransform::scale (1.0f / scale));
     }
 
     // What it says under the lines.

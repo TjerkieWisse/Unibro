@@ -1,5 +1,5 @@
 // The button without the plugin:
-//   UniTool in.wav out.wav [voices=7] [detune=18] [width=80] [blend=75] [drift=20] [take=0]
+//   UniTool in.wav out.wav [voices=7] [detune=18] [width=45] [blend=75] [analog=65] [take=0]
 #include "core/Listener.h"
 #include "core/Synth.h"
 #include "core/UnisonMaker.h"
@@ -11,7 +11,7 @@ int main (int argc, char* argv[])
 {
     if (argc < 3)
     {
-        std::cout << "Usage: UniTool <in.wav, or 'example'> <out.wav> [voices=7] [detune=18] [width=80] [blend=75] [drift=20] [take=0]\n";
+        std::cout << "Usage: UniTool <in.wav, or 'example'> <out.wav> [voices=7] [detune=18] [width=45] [blend=75] [analog=65] [take=0]\n";
         return 2;
     }
     const auto here = juce::File::getCurrentWorkingDirectory();
@@ -25,14 +25,14 @@ int main (int argc, char* argv[])
     uni::Settings settings;
     settings.voices = heard.voices;
     settings.detune = heard.detune;
-    float width = 0.8f, blend = 0.75f;
+    float width = 0.45f, blend = 0.75f;
     for (int i = 3; i < argc; ++i)
     {
         const auto name = juce::String (argv[i]).upToFirstOccurrenceOf ("=", false, false);
         const float value = juce::String (argv[i]).fromFirstOccurrenceOf ("=", false, false).getFloatValue();
         if (name == "voices") settings.voices = juce::jlimit (3, 16, (int) value);
         else if (name == "detune") settings.detune = juce::jlimit (0.0f, 100.0f, value);
-        else if (name == "drift") settings.drift = value / 100.0f;
+        else if (name == "analog") settings.analog = value / 100.0f;
         else if (name == "take") settings.take = (int) value;
         else if (name == "width") width = value / 100.0f;
         else if (name == "blend") blend = value / 100.0f;

@@ -61,14 +61,16 @@ private:
     void aim (std::vector<Line>&, std::vector<const uni::Voice*>, float widest, bool fresh);
     bool glide (Line&, float amount) const;
     float ripple (float x, float phase) const;
+    void drawLines (juce::Graphics&) const;
     void drawLine (juce::Graphics&, const Shape&, float x0, float x1, float offset, float height, float swing, float phase, const juce::FillType&, float thickness, bool cover) const;
 
     UnisonProcessor::View view;
+    juce::Image picture; // the lines, drawn by JUCE itself: a Mac takes 6 ms for every line with colours in it
     float peak = 1.0f;
     double time = 0.0;
     float bloom = 0.0f, speed = 0.0f; // the fan: 0 closed, 1 open
     float held = 0.0f, level = 0.0f, swell = 0.0f; // how loud it is, smoother and smoother
-    float spread = 60.0f, blend = 0.75f, width = 0.8f, count = 7.0f, arrival = 0.0f;
+    float spread = 60.0f, blend = 0.75f, width = 0.45f, count = 7.0f, arrival = 0.0f;
     Shape own;
     std::vector<Line> above, below; // the voices tuned up and down, the outermost first
     bool hover = false, dragging = false;

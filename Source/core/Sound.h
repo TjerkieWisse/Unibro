@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -28,6 +29,15 @@ struct Segment
     int start = 0, end = 0;
     bool attack = true; // it starts with a hit (and not just because the file starts there)
     std::vector<Partial> partials;
+
+    // The key that's played, more or less: the lowest overtone that matters.
+    float pitch() const
+    {
+        float strongest = 0.0f, lowest = 0.0f;
+        for (auto& p : partials) strongest = std::max (strongest, p.level);
+        for (auto& p : partials) if (p.level > 0.15f * strongest && (lowest == 0.0f || p.hz < lowest)) lowest = p.hz;
+        return lowest > 0.0f ? lowest : 220.0f;
+    }
 };
 
 // Everything the listener found out about a sound.
@@ -48,28 +58,34 @@ struct Settings
 {
     int voices = 7;       // the original counts as one: 3 to 16
     float detune = 18.0f; // how far the outermost voices are from the middle, in cents
-    float drift = 0.2f;   // 0 to 1: how much the voices wander
+    float analog = 0.65f; // 0 to 1: from seven clean copies to a stack of old oscillators in one warm circuit
     int take = 0;         // another take: other phases, other spacing
-    bool operator== (const Settings& o) const { return voices == o.voices && detune == o.detune && drift == o.drift && take == o.take; }
+    bool operator== (const Settings& o) const { return voices == o.voices && detune == o.detune && analog == o.analog && take == o.take; }
 };
 
 // One of the added voices.
 struct Voice
 {
     float cents = 0.0f, pan = 0.0f, gain = 1.0f;
-    std::uint32_t seed = 0;       // for how it wanders
+    std::uint32_t seed = 0;       // for how it wanders, and how its filter is set
     std::vector<float> shift;     // per segment: how far into its wave it starts, in seconds
+    std::vector<float> tune;      // per segment: how far this voice is out on that note, in cents
     std::vector<float> outline;   // a small picture of it
 };
 
 // The finished sound in layers, so that the button, Blend and Width work while it plays:
-//   out = original + (a - 1) * notes + b * (middle +/- width * sides)
+//   stack = lows + (what's left of) notes + own + middle +/- width * sides
+//   out   = original - lows - notes + the stack, warmed (see Warmth in UnisonMaker.h)
 struct Stems
 {
-    std::shared_ptr<const Audio> original, notes;
+    std::shared_ptr<const Audio> original, notes, lows; // lows and notes: what's played, below and above the split
+    std::shared_ptr<const Audio> own;                   // the notes once more, through a filter like the voices have
     Audio middle, sides;
     double notesEnergy = 0.0, middleEnergy = 0.0, sidesEnergy = 0.0;
+    float drive = 0.0f;  // how hard the stack is driven (0: not at all) ...
+    float makeup = 1.0f; // ... and what it takes to be as loud as before
+    bool loops = false;
     std::vector<Voice> voices;
-    bool usable() const { return original != nullptr && notes != nullptr && original->length() > 0; }
+    bool usable() const { return original != nullptr && notes != nullptr && lows != nullptr && own != nullptr && original->length() > 0; }
 };
 } // namespace uni

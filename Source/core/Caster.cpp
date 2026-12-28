@@ -11,9 +11,15 @@ constexpr int moments = 36;
 
 // Where the voices sit, before anything random: in pairs around the original, like the JP-8000's (whose
 // pairs are at 0.18, 0.57 and 1 of the full detune).
-std::vector<Voice> lineUp (int count, float detune, Random& random)
+//
+// An old synth with all of its voices on one key is tuned another way. Every voice has three oscillators: one
+// in tune, one a bit above and one a bit below. So the voices come in three groups, and what sets those in a
+// group apart is only that no two are ever quite in tune.
+std::vector<Voice> lineUp (int count, float detune, float analog, Random& random)
 {
     std::vector<Voice> voices ((size_t) count);
+    const float groups = std::min (1.0f, analog / 0.6f);
+    const int outside = (count + 1) / 3;
     for (int i = 0; i < count; ++i)
     {
         float place = count > 1 ? 2.0f * (float) i / (float) (count - 1) - 1.0f : 1.0f;
@@ -21,8 +27,13 @@ std::vector<Voice> lineUp (int count, float detune, Random& random)
         const bool outer = i == 0 || i == count - 1;
         place += random.between (-1.0f, 1.0f) * (outer ? 0.04f : 0.32f / (float) std::max (2, count - 1));
         if (std::abs (place) < 0.06f) place = place < 0.0f ? -0.06f : 0.06f;
-        voices[(size_t) i].cents = place * detune;
-        voices[(size_t) i].seed = random.next();
+        const float group = i < outside ? -1.0f : i >= count - outside ? 1.0f : 0.0f;
+        const float grouped = 0.9f * group * detune + random.between (-1.0f, 1.0f) * (0.15f * detune + 3.0f * analog);
+        auto& v = voices[(size_t) i];
+        v.cents = place * detune + groups * (grouped - place * detune);
+        if (analog > 0.0f && std::abs (v.cents) < 1.2f) v.cents = v.cents < 0.0f ? -1.2f : 1.2f;
+        v.gain = 1.0f + analog * random.between (-0.14f, 0.14f);
+        v.seed = random.next();
     }
     // Left and right take turns from the outside in, such that neither ear hears a sharp or a flat chord.
     std::vector<size_t> order ((size_t) count);
@@ -44,6 +55,13 @@ std::vector<Voice> lineUp (int count, float detune, Random& random)
         v.pan = (side == 0 ? -1.0f : 1.0f) * depth;
     }
     return voices;
+}
+
+// How far a voice is out on this note: the same every time that note comes by, and different on the next key.
+float tuneOf (const Voice& v, const Segment& s, float analog)
+{
+    const int key = (int) std::lround (12.0 * std::log2 (std::max (1.0f, s.pitch())));
+    return analog * Random (v.seed + 977u * (std::uint32_t) key).between (-4.0f, 4.0f);
 }
 
 struct Prediction
@@ -70,7 +88,7 @@ struct Prediction
     double cost (const std::vector<Voice>& voices, size_t segment) const
     {
         if (partials.empty()) return 0.0;
-        constexpr double centre = 0.4, width = 0.8; // (Blend at three quarters)
+        constexpr double centre = 0.4, width = 0.45; // (the usual Blend and Width)
         double all = 0.0;
         for (auto& v : voices) all += v.gain * v.gain * (1.0 + width * width * v.pan * v.pan);
         const double side = std::sqrt ((1.0 - centre * centre) / std::max (1.0e-9, all));
@@ -82,7 +100,7 @@ struct Prediction
             for (int j = 0; j < moments; ++j) { lr[(size_t) j] = centre; rr[(size_t) j] = centre; }
             for (auto& v : voices)
             {
-                const double turn = 2.0 * pi * partials[p].hz * (ratio (v.cents) - 1.0), start = -2.0 * pi * partials[p].hz * v.shift[segment];
+                const double turn = 2.0 * pi * partials[p].hz * (ratio (v.cents + v.tune[segment]) - 1.0), start = -2.0 * pi * partials[p].hz * v.shift[segment];
                 const double gl = side * v.gain * (1.0 - width * v.pan), gr = side * v.gain * (1.0 + width * v.pan);
                 for (size_t j = 0; j < moments; ++j)
                 {
@@ -159,11 +177,13 @@ std::vector<Voice> Caster::cast (const Heard& heard, const Settings& settings, d
     double bestCost = 1.0e30;
     for (int i = 0; i < 90; ++i)
     {
-        auto voices = lineUp (count, settings.detune, random);
+        auto voices = lineUp (count, settings.detune, settings.analog, random);
         for (auto& v : voices)
         {
             v.shift.assign (heard.segments.size(), 0.0f);
             v.shift[main] = shiftFor (random);
+            v.tune.clear();
+            for (auto& s : heard.segments) v.tune.push_back (tuneOf (v, s, settings.analog));
         }
         if (const double cost = prediction.cost (voices, main); cost < bestCost) { bestCost = cost; best = std::move (voices); }
     }

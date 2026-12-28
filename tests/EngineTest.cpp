@@ -1,3 +1,4 @@
+#include "AnalogStack.h"
 #include "Drums.h"
 #include "core/Caster.h"
 #include "core/Listener.h"
@@ -106,6 +107,7 @@ void voices()
             v.cents = cents;
             const auto heard = Listener::listen (one);
             v.shift.assign (heard.segments.size(), (float) shift);
+            v.tune.assign (heard.segments.size(), 0.0f);
             const auto made = UnisonMaker::voiceOf (one, heard, v, 0.0f);
             char what[100];
             std::snprintf (what, sizeof what, "%4.0f Hz %+3.0f cents, attack %.0f dB, after it", hz, cents, match (truth.channels[0], made.channels[0], 0.0, 0.08, 48000));
@@ -120,6 +122,7 @@ void voices()
     v.cents = 14.0f;
     const auto heard = Listener::listen (one);
     v.shift.assign (heard.segments.size(), 0.004f);
+    v.tune.assign (heard.segments.size(), 0.0f);
     const double m = match (truth.channels[0], UnisonMaker::voiceOf (one, heard, v, 0.0f).channels[0], 0.0, 1.6, 48000);
     check (m > 14.0, "a chord of four, +14 cents", m, "dB alike");
 }
@@ -156,6 +159,7 @@ void timing()
     Voice v;
     v.cents = 30.0f;
     v.shift.assign (heard.segments.size(), 0.0f);
+    v.tune.assign (heard.segments.size(), 0.0f);
     const auto made = UnisonMaker::voiceOf (one, heard, v, 0.0f);
     const double ours = match (truth.channels[0], made.channels[0], 7.0, 8.0, 48000), copy = match (truth.channels[0], speeded (one.channels[0], 30.0), 7.0, 8.0, 48000);
     check (ours > 15.0, "after 7 seconds a voice still plays in time", ours, "dB alike");
@@ -163,13 +167,14 @@ void timing()
 }
 
 struct Unison { Heard heard; Settings settings; Stems stems; Audio out; };
-Unison unison (const Audio& a, int take = 0, int voices = 0, float detune = 0.0f, float blend = 0.75f, float width = 0.8f)
+Unison unison (const Audio& a, int take = 0, int voices = 0, float detune = 0.0f, float blend = 0.75f, float width = 0.45f, float analog = 0.65f)
 {
     Unison u;
     u.heard = Listener::listen (a);
     u.settings.voices = voices > 0 ? voices : u.heard.voices;
     u.settings.detune = detune > 0.0f ? detune : u.heard.detune;
     u.settings.take = take;
+    u.settings.analog = analog;
     if (const auto prepared = UnisonMaker::prepare (std::make_shared<Audio> (a), u.heard)) u.stems = UnisonMaker::make (*prepared, u.settings);
     u.out = mixDown (u.stems, balance (u.stems, blend, width));
     return u;
@@ -196,7 +201,9 @@ void whole()
     Channel copies (one.channels[0].size(), 0.0f);
     for (const double c : { -18.0, -10.0, -3.0, 0.0, 4.0, 11.0, 18.0 }) { const auto x = speeded (one.channels[0], c); for (size_t i = 0; i < x.size(); ++i) copies[i] += x[i]; }
     const auto jump = [&] (const Channel& x) { return 10.0 * std::log10 (power (x, 0, 0.03, 48000) / power (x, 0.3, 1.5, 48000)) - 10.0 * std::log10 (power (one.channels[0], 0, 0.03, 48000) / power (one.channels[0], 0.3, 1.5, 48000)); };
-    check (std::abs (jump (u.out.channels[0])) < 2.0 && std::abs (jump (u.out.channels[1])) < 2.0, "no zap at the start: the attack is off by", jump (u.out.channels[0]), "dB");
+    const auto clean = unison (one, 0, 0, 0.0f, 0.75f, 0.45f, 0.0f);
+    check (std::abs (jump (clean.out.channels[0])) < 2.0 && std::abs (jump (clean.out.channels[1])) < 2.0, "no zap at the start: the attack is off by", jump (clean.out.channels[0]), "dB");
+    check (jump (u.out.channels[0]) < 1.0 && jump (u.out.channels[0]) > -3.2, "with Analog up the circuit rounds it by", jump (u.out.channels[0]), "dB");
     check (jump (copies) > 3.0, "(with plain copies it's off by)", jump (copies), "dB");
 
     const auto off = mixDown (u.stems, {});
@@ -212,8 +219,10 @@ void lowEnd()
     std::printf ("\nLows\n");
     const auto bass = synth::play ({ { 55.0, 0.0, 3.0 } }, 3.4);
     const auto u = unison (bass);
-    const double kept = match (lows (bass.channels[0], 60.0, 48000), lows (sum (u.out), 60.0, 48000), 0.0, 3.0, 48000);
+    const auto alike = [&] (float analog) { return match (lows (bass.channels[0], 60.0, 48000), lows (sum (unison (bass, 0, 0, 0.0f, 0.75f, 0.45f, analog).out), 60.0, 48000), 0.0, 3.0, 48000); };
+    const double kept = alike (0.0f), warm = alike (0.65f);
     check (kept > 18.0, "the bottom of a bass is still the original", kept, "dB alike");
+    check (warm > 14.0, "with Analog up it goes through the circuit too", warm, "dB alike");
     const double wide = 10.0 * std::log10 (power (lows (side (u.out), 60.0, 48000), 0, 3, 48000) / power (lows (sum (u.out), 60.0, 48000), 0, 3, 48000));
     check (wide < -18.0, "and in the middle: its sides are at", wide, "dB");
     const double swing = [&]
@@ -240,7 +249,7 @@ void casting()
         const auto heard = Listener::listen (synth::play ({ { hz, 0.0, 2.0 } }, 2.2));
         for (int take = 0; take < takes; ++take)
         {
-            auto voices = Caster::cast (heard, { 7, 12.0f, 0.0f, take }, 48000);
+            auto voices = Caster::cast (heard, { 7, 12.0f, take % 2 == 0 ? 0.0f : 0.65f, take }, 48000);
             for (int way = 0; way < 2; ++way)
             {
                 if (way == 1) for (auto& v : voices) v.shift[0] = random.between (0.0f, 0.016f);
@@ -254,7 +263,7 @@ void casting()
                         double re = centre, im = 0.0;
                         for (auto& v : voices)
                         {
-                            const double angle = 2.0 * pi * h * hz * ((ratio (v.cents) - 1.0) * j * 0.01 - v.shift[0]);
+                            const double angle = 2.0 * pi * h * hz * ((ratio (v.cents + v.tune[0]) - 1.0) * j * 0.01 - v.shift[0]);
                             re += side * std::cos (angle);
                             im += side * std::sin (angle);
                         }
@@ -271,6 +280,152 @@ void casting()
     check (weakest[1] < weakest[0] - 2.0, "(with random phases, as on a synth)", weakest[1], "dB");
     check (gone[0] < 0.85 * gone[1], "low overtones are nearly gone", 100.0 * gone[0] / spots, "% of the time");
     check (gone[1] > gone[0], "(with random phases)", 100.0 * gone[1] / spots, "% of the time");
+}
+
+// The energy per third of an octave, as a share of the whole, from 0.2 to 1.6 s.
+std::vector<double> colour (const Channel& x)
+{
+    constexpr int n = 65536;
+    Fft fft (n);
+    std::vector<float> in (n), re (n / 2 + 1), im (n / 2 + 1);
+    const auto window = hann (n);
+    for (int i = 0; i < n; ++i) in[(size_t) i] = x[(size_t) (9600 + i)] * window[(size_t) i];
+    fft.forward (in.data(), re.data(), im.data());
+    std::vector<double> bands (28, 0.0);
+    double all = 1.0e-20;
+    for (size_t k = 1; k < re.size(); ++k)
+    {
+        const double e = (double) re[k] * re[k] + (double) im[k] * im[k];
+        if (const int b = (int) std::floor (3.0 * std::log2 ((double) k * 48000.0 / n / 40.0)); b >= 0 && b < 28) bands[(size_t) b] += e;
+        all += e;
+    }
+    for (auto& b : bands) b /= all;
+    return bands;
+}
+// How different two of those are, as far as you'd hear it: in dB, over all bands within 45 dB of the whole.
+double apart (const std::vector<double>& a, const std::vector<double>& b)
+{
+    double sum = 0.0;
+    int count = 0;
+    for (size_t i = 0; i < a.size(); ++i)
+    {
+        const double x = 10.0 * std::log10 (a[i] + 3.2e-5), y = 10.0 * std::log10 (b[i] + 3.2e-5);
+        if (std::max (x, y) > -44.0) { sum += (x - y) * (x - y); ++count; }
+    }
+    return std::sqrt (sum / std::max (1, count));
+}
+// How much the overtones come and go, on average (dB). A single oscillator's don't.
+double movement (const Channel& x, double hz)
+{
+    double all = 0.0;
+    int count = 0;
+    for (int h = 2; h <= 8; ++h, ++count)
+    {
+        auto levels = track (x, h * hz, 0.2, 1.6, 48000);
+        double mean = 0.0, sum = 0.0;
+        for (auto& l : levels) { l = std::max (l, -30.0); mean += l / (double) levels.size(); }
+        for (double l : levels) sum += (l - mean) * (l - mean) / (double) levels.size();
+        all += std::sqrt (sum);
+    }
+    return all / count;
+}
+
+void analog()
+{
+    std::printf ("\nAn old synth\n");
+    // Next to a simulated one, that has nine oscillators where the engine has a recording of one.
+    for (const double hz : { 110.0, 220.0, 440.0 })
+    {
+        const auto one = stack::single (hz);
+        const auto detune = Listener::listen (one).detune;
+        std::vector<double> real (28, 0.0), ours = real, before = real;
+        double moves[2] = {};
+        constexpr int takes = 4;
+        for (int take = 0; take < takes; ++take)
+        {
+            const auto a = stack::play (hz, detune, (std::uint32_t) take + 40u), b = sum (unison (one, take, 9).out), c = sum (unison (one, take, 9, 1.3f * detune, 0.75f, 0.8f, 0.0f).out);
+            const auto x = colour (a), y = colour (b), z = colour (c);
+            for (size_t i = 0; i < real.size(); ++i) { real[i] += x[i] / takes; ours[i] += y[i] / takes; before[i] += z[i] / takes; }
+            moves[0] += movement (a, hz) / takes;
+            moves[1] += movement (b, hz) / takes;
+        }
+        char what[100];
+        std::snprintf (what, sizeof what, "%3.0f Hz: next to a simulated stack its colour is off by", hz);
+        check (apart (real, ours) < 3.0, what, apart (real, ours), "dB");
+        check (apart (real, before) > 2.0 * apart (real, ours), "        (without Analog)", apart (real, before), "dB");
+        check (std::abs (moves[0] - moves[1]) < 1.5, "        its overtones move as much, but for", moves[1] - moves[0], "dB");
+    }
+
+    // Nothing is detuned here, but no two oscillators are ever quite in tune.
+    const auto one = synth::play ({ { 220.0 } }, 2.0);
+    const double alive = movement (sum (unison (one, 0, 7, 0.001f).out), 220.0), still = movement (sum (unison (one, 0, 7, 0.001f, 0.75f, 0.45f, 0.0f).out), 220.0);
+    check (alive > 1.0, "at Detune 0 its overtones still move", alive, "dB");
+    check (still < 0.4 * alive, "(without Analog)", still, "dB");
+
+    const auto notes = arpeggio (4.0, 0.25);
+    const auto heard = Listener::listen (synth::play (notes, 4.0));
+    const auto voices = Caster::cast (heard, { 7, 14.0f, 0.65f, 0 }, 48000);
+    bool same = heard.segments.size() == 16, different = true;
+    float most = 0.0f;
+    for (auto& v : voices)
+    {
+        if (v.tune.size() != 16) { same = false; break; }
+        same = same && v.tune[3] == v.tune[5] && v.tune[2] == v.tune[6]; // the arpeggio comes by these keys twice
+        different = different && v.tune[2] != v.tune[3];
+        for (float t : v.tune) most = std::max (most, std::abs (t));
+    }
+    check (same && different, "a voice is out by the same bit whenever a key comes back, at most", most, "cents");
+    int groups[3] = {};
+    for (auto& v : voices) ++groups[v.cents < -7.0f ? 0 : v.cents > 7.0f ? 2 : 1];
+    check (groups[0] == 2 && groups[1] == 2 && groups[2] == 2, "in three groups: below, in tune and above");
+
+    // Its filter: 24 dB per octave, on top of what the sound has by itself.
+    Voice v;
+    v.shift = v.tune = { 0.0f };
+    const auto bright = stack::single (220.0);
+    const auto dull = UnisonMaker::voiceOf (bright, Listener::listen (bright), v, 1.0f);
+    const auto lost = [&] (double hz) { return track (dull.channels[0], hz, 1.0, 1.1, 48000)[0] - track (bright.channels[0], hz, 1.0, 1.1, 48000)[0]; };
+    check (std::abs (lost (440.0)) < 1.0 && lost (7040.0) - lost (14080.0) > 18.0, "its filter takes from 7 to 14 kHz", lost (7040.0) - lost (14080.0), "dB");
+
+    // The circuit: overtones where there were none, and none that don't belong there.
+    const auto through = [] (double hz, float drive, double& wrong)
+    {
+        constexpr int n = 65536;
+        const int step = (int) std::lround (hz * n / 48000.0);
+        Channel x (n), y (n);
+        double level = 0.0;
+        for (int i = 0; i < n; ++i)
+            for (int h = 1; h * step < n * 0.4; ++h)
+                x[(size_t) i] += (float) (std::sin (2.0 * pi * ((std::int64_t) h * step * i % n) / n) / h / std::pow (1.0 + std::pow (h * hz / 9000.0, 2.0), 2.0));
+        for (float s : x) level += (double) s * s / n;
+        const Warmth warmth { (float) (drive / std::sqrt (level)) };
+        for (int i = 0; i < n; ++i) y[(size_t) i] = warmth (x[(size_t) i], x[(size_t) ((i + n - 1) % n)]);
+        Fft fft (n);
+        std::vector<float> re (n / 2 + 1), im (n / 2 + 1);
+        fft.forward (y.data(), re.data(), im.data());
+        double good = 0.0, bad = 0.0;
+        for (int k = 1; k <= n / 2; ++k) (k % step == 0 ? good : bad) += (double) re[(size_t) k] * re[(size_t) k] + (double) im[(size_t) k] * im[(size_t) k];
+        wrong = 10.0 * std::log10 (bad / good);
+    };
+    double wrong = 0.0;
+    through (1975.5, 0.5f, wrong);
+    check (wrong < -58.0, "false notes from the circuit, on a high B", wrong, "dB");
+    for (const float amount : { 0.65f, 1.0f })
+    {
+        double worst = 0.0;
+        const auto u = unison (one, 0, 0, 0.0f, 0.75f, 0.45f, amount);
+        for (const float blend : { 0.25f, 0.5f, 0.75f, 1.0f })
+            for (const float width : { 0.0f, 0.45f, 1.0f })
+            {
+                const auto out = mixDown (u.stems, balance (u.stems, blend, width));
+                const double off = 10.0 * std::log10 (0.5 * (power (out.channels[0], 0, 2, 48000) + power (out.channels[1], 0, 2, 48000)) / power (one.channels[0], 0, 2, 48000));
+                if (std::abs (off) > std::abs (worst)) worst = off;
+            }
+        check (std::abs (worst) < 2.0, amount == 1.0f ? "as loud at any Blend and Width, Analog at 100, but for" : "as loud at any Blend and Width, but for", worst, "dB");
+    }
+    const auto u = unison (one);
+    const auto none = mixDown (u.stems, balance (u.stems, 0.0f, 0.45f));
+    check (match (one.channels[0], none.channels[0], 0, 2, 48000) > 100.0, "at Blend 0 it's the original");
 }
 
 void loops()
@@ -296,7 +451,7 @@ void loops()
     for (int i = 0; i < 8; ++i) { synth::addKick (drums.channels[0], 48000, i * 0.5); if (i % 2 == 1) synth::addSnare (drums.channels[0], 48000, i * 0.5, random); }
     for (size_t i = 0; i < beat.channels[0].size(); ++i) beat.channels[0][i] += drums.channels[0][i];
     const auto b = unison (beat);
-    const auto rest = UnisonMaker::notesOf (beat, b.heard.splitHz);
+    const auto rest = UnisonMaker::playedIn (beat, b.heard.splitHz).notes;
     Channel hits = beat.channels[0];
     for (size_t i = 0; i < hits.size(); ++i) hits[i] -= rest.channels[0][i];
     double kept = 0.0;
@@ -380,7 +535,7 @@ void oddities()
 int main (int argc, char** argv)
 {
     // Every group can be run by itself: EngineTest timing
-    const std::pair<const char*, void (*)()> groups[] { { "voices", voices }, { "timing", timing }, { "whole", whole }, { "lows", lowEnd }, { "casting", casting }, { "loops", loops }, { "listening", listening }, { "oddities", oddities } };
+    const std::pair<const char*, void (*)()> groups[] { { "voices", voices }, { "timing", timing }, { "whole", whole }, { "lows", lowEnd }, { "casting", casting }, { "analog", analog }, { "loops", loops }, { "listening", listening }, { "oddities", oddities } };
     for (auto& [name, run] : groups)
         if (argc < 2 || std::strcmp (argv[1], name) == 0) run();
     std::printf (failures == 0 ? "\nAll engine checks passed\n" : "\n%d checks FAILED\n", failures);
