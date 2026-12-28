@@ -59,15 +59,17 @@ struct Settings
     int voices = 7;       // the original counts as one: 3 to 16
     float detune = 18.0f; // how far the outermost voices are from the middle, in cents
     float analog = 0.65f; // 0 to 1: from seven clean copies to a stack of old oscillators in one warm circuit
-    int take = 0;         // another take: other phases, other spacing
-    bool operator== (const Settings& o) const { return voices == o.voices && detune == o.detune && analog == o.analog && take == o.take; }
+    int take = 0;         // another take: another synth, so to say, with other errors
+    int press = 0;        // the same one, but the key was pressed again: other phases, and it's never quite the same
+    bool operator== (const Settings& o) const { return voices == o.voices && detune == o.detune && analog == o.analog && take == o.take && press == o.press; }
 };
 
 // One of the added voices.
 struct Voice
 {
     float cents = 0.0f, pan = 0.0f, gain = 1.0f;
-    std::uint32_t seed = 0;       // for how it wanders, and how its filter is set
+    int card = 0;                 // which voice card it's on, with two others
+    std::uint32_t seed = 0;       // for how it wanders, and for the shape of its wave
     std::vector<float> shift;     // per segment: how far into its wave it starts, in seconds
     std::vector<float> tune;      // per segment: how far this voice is out on that note, in cents
     std::vector<float> outline;   // a small picture of it
@@ -79,7 +81,7 @@ struct Voice
 struct Stems
 {
     std::shared_ptr<const Audio> original, notes, lows; // lows and notes: what's played, below and above the split
-    std::shared_ptr<const Audio> own;                   // the notes once more, through a filter like the voices have
+    std::shared_ptr<const Audio> own;                   // the notes once more, through the first voice card
     Audio middle, sides;
     double notesEnergy = 0.0, middleEnergy = 0.0, sidesEnergy = 0.0;
     float drive = 0.0f;  // how hard the stack is driven (0: not at all) ...

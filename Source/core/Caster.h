@@ -10,6 +10,8 @@ namespace uni
 struct Caster
 {
     static std::vector<Voice> cast (const Heard&, const Settings&, double rate);
+    // How many voice cards it takes for this many oscillators (the original included): three fit on one.
+    static int cards (int voices) { return (voices + 2) / 3; }
     // How uneven a line-up is on one segment: 0 would be as steady as the original. (Also for the tests.)
     static double unevenness (const std::vector<Voice>&, const Segment&, size_t segment, double seconds, float splitHz, float detune);
 };

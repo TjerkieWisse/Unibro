@@ -17,8 +17,8 @@ namespace uni
 // its own speed, inside the original's timing, which is what a detuned oscillator does.
 //
 // With `analog` up it's a particular synth: an old one with all its oscillators on one key. Those are never
-// quite in tune, every voice has a ladder filter of its own that's set a little differently, and they all
-// end up in one circuit that can't quite hold them.
+// quite in tune and never make quite the same wave. They sit on cards of three with a mixer, a ladder filter
+// and an amplifier each (see VoiceCard), and all cards end up in one circuit that can't quite hold them.
 struct UnisonMaker
 {
     // Everything that stays the same whatever the settings are, so turning a knob only makes the voices again.
@@ -32,11 +32,12 @@ struct UnisonMaker
     struct Played { Audio notes, lows; };
     static Played playedIn (const Audio&, float splitHz);
 
-    // One voice by itself (for the tests): `sound` at another pitch, exactly as long, with its own phase.
+    // One voice by itself, straight from its oscillator (for the tests): `sound` at another pitch, exactly as
+    // long, with its own phase.
     static Audio voiceOf (const Audio& sound, const Heard&, const Voice&, float analog);
 };
 
-// The circuit all voices go through together. When they happen to add up it gives way, and when they cancel
+// The circuit all cards go through together. When they happen to add up it gives way, and when they cancel
 // out it doesn't, so what would be a swell and a dip in loudness becomes a slow change of colour.
 struct Warmth
 {

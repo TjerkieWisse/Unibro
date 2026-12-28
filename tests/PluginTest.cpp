@@ -131,11 +131,22 @@ void run (const juce::File& out)
     for (int i = 0; i < 300; ++i) p->processBlock (buffer, none);
     const auto file = p->writeUnison (out.getChildFile ("sounds").getChildFile (p->unisonFileName()));
     check (file.existsAsFile() && MediaReader::read (file).audio.length() == original.length(), "writes " + file.getFileName() + ", just as long");
+    p->prepareToPlay (rate, block); // (from here on the first key gets the first press again)
     const auto on = listen (*p, 57, 1.9);
     const auto written = MediaReader::read (file).audio;
     worst = 0.0f;
     for (int i = 0; i < 80000; ++i) worst = std::max (worst, std::abs (on.getSample (1, i) - written.channels[1][(size_t) i]));
     check (worst < 1.0e-4f, "the file is what you hear");
+    check (p->getView().sound->again.size() == 3, "a short sound gets three more presses");
+    float alike = 1.0f, louder = 0.0f;
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto next = listen (*p, 57, 1.9);
+        alike = std::min (alike, difference (on, next));
+        louder = std::max (louder, std::abs (juce::Decibels::gainToDecibels (next.getRMSLevel (0, 0, 80000) / on.getRMSLevel (0, 0, 80000))));
+    }
+    check (alike > 0.05f && louder < 1.5f, "the same key sounds different every time, and as loud (" + juce::String (louder, 2) + " dB)");
+    check (difference (on, listen (*p, 57, 1.9)) < 1.0e-6f, "...and after four times it starts over");
 
     // In key: an octave higher is half as long.
     const auto high = listen (*p, 69, 1.9);
@@ -175,6 +186,7 @@ void run (const juce::File& out)
     p->newTake();
     settle (*p);
     for (int i = 0; i < 10; ++i) p->processBlock (buffer, none);
+    p->prepareToPlay (rate, block);
     const auto then = listen (*p, 57, 1.5);
     juce::MemoryBlock state;
     p->getStateInformation (state);
@@ -187,7 +199,7 @@ void run (const juce::File& out)
     const auto now = listen (*q, 57, 1.5);
     check (now.getMagnitude (0, block * 8) > 0.05f && difference (then, now) < 1.0e-4f, "a reopened project sounds the same (" + juce::String (difference (then, now), 6) + "), " + juce::String ((int) state.getSize() / 1024) + " KB");
     settle (*q);
-    check (q->getView().name == "Saw A2" && q->getView().sound->stems.voices.size() == 8, "...and looks the same");
+    check (q->getView().name == "Saw A2" && q->getView().sound->stems->voices.size() == 8, "...and looks the same");
     check (q->parameters.getRawParameterValue ("analog")->load() == 65.0f, "...with Analog where it was");
     // A project from before there was an Analog dial.
     auto old = juce::ValueTree::readFromData (state.getData(), state.getSize());
@@ -197,7 +209,7 @@ void run (const juce::File& out)
     old.writeToStream (older);
     q->setStateInformation (older.getData(), (int) older.getDataSize());
     settle (*q);
-    check (q->parameters.getRawParameterValue ("analog")->load() == 0.0f && q->getView().sound->stems.drive == 0.0f, "an older project stays as clean as it was");
+    check (q->parameters.getRawParameterValue ("analog")->load() == 0.0f && q->getView().sound->stems->drive == 0.0f && q->getView().sound->again.empty(), "an older project stays as clean as it was");
     q->setStateInformation ("rubbish", 7);
     juce::MemoryBlock half (state.getData(), state.getSize() / 2);
     q->setStateInformation (half.getData(), (int) half.getSize());

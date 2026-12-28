@@ -18,6 +18,7 @@ void Player::prepare (double sampleRate)
     playhead = -1.0f;
     previewing = false;
     silent = true;
+    presses = 0; // (so a bounce is the same every time)
 }
 
 void Player::setSound (SoundPtr sound)
@@ -53,12 +54,15 @@ void Player::begin (int key, float velocity, double from)
     auto& n = freeNote();
     n = {};
     n.sound = current;
+    n.stems = current->stems.get();
+    if (key >= 0)
+        if (const size_t turn = presses++ % (current->again.size() + 1); turn > 0) n.stems = current->again[turn - 1].get();
     n.key = key;
     n.velocity = velocity;
     n.held = true;
     n.age = ++clock;
-    n.step = juce::jlimit (0.01, maxStep, current->stems.original->rate / rate * (key < 0 ? 1.0 : std::exp2 ((key - current->root) / 12.0)));
-    n.at = juce::jlimit (0.0, 1.0, from) * current->stems.original->length();
+    n.step = juce::jlimit (0.01, maxStep, current->stems->original->rate / rate * (key < 0 ? 1.0 : std::exp2 ((key - current->root) / 12.0)));
+    n.at = juce::jlimit (0.0, 1.0, from) * current->stems->original->length();
     n.fade = from > 0.0 ? 0.0f : 1.0f; // from the start it begins as it was recorded
     n.fadeStep = (float) (1.0 / (0.004 * rate));
 }
@@ -89,7 +93,7 @@ void Player::handle (const juce::MidiMessage& m)
 
 void Player::play (Note& n, float* left, float* right, int samples)
 {
-    const auto& s = n.sound->stems;
+    const auto& s = *n.stems;
     const int length = s.original->length();
     // Mixed first, at the sound's own speed, and then read at the note's.
     const auto from = (int) std::floor (n.at) - margin / 2, count = (int) std::ceil (samples * n.step) + margin + 2;
@@ -145,18 +149,20 @@ void Player::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& m
         const juce::SpinLock::ScopedTryLockType guard (lock);
         if (guard.isLocked() && waiting != current)
         {
+            const bool sameVoices = waiting != nullptr && current != nullptr && waiting->stems == current->stems;
             const bool sameFile = waiting != nullptr && current != nullptr && waiting->file == current->file;
             current = waiting; // (the old one is still in `kept`, so nothing is freed here)
             // Another version of the same sound goes on where the old one was; another sound doesn't.
             const auto playing = notes;
-            for (auto& n : notes) if (n.active()) { release (n, 0.02); n.key = -2; }
-            if (sameFile)
+            if (! sameVoices) for (auto& n : notes) if (n.active()) { release (n, 0.02); n.key = -2; }
+            if (sameFile && ! sameVoices)
                 for (auto& old : playing)
                     if (old.active() && old.fadeStep >= 0.0f)
                     {
                         auto& n = freeNote();
                         n = old;
                         n.sound = current;
+                        n.stems = current->stems.get();
                         n.fade = 0.0f;
                         n.fadeStep = (float) (1.0 / (0.02 * rate));
                     }
@@ -217,5 +223,5 @@ void Player::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& m
             preview = preview || n.key == -1;
         }
     previewing = preview;
-    playhead = newest != nullptr ? (float) (newest->at / newest->sound->stems.original->length()) : -1.0f;
+    playhead = newest != nullptr ? (float) (newest->at / newest->stems->original->length()) : -1.0f;
 }

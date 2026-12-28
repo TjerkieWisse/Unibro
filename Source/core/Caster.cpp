@@ -34,6 +34,8 @@ std::vector<Voice> lineUp (int count, float detune, float analog, Random& random
         if (analog > 0.0f && std::abs (v.cents) < 1.2f) v.cents = v.cents < 0.0f ? -1.2f : 1.2f;
         v.gain = 1.0f + analog * random.between (-0.14f, 0.14f);
         v.seed = random.next();
+        // One from each group goes on every card. (The original is the first card's middle one.)
+        v.card = std::min (group < 0.0f ? i : group > 0.0f ? count - 1 - i : i - outside + 1, Caster::cards (count + 1) - 1);
     }
     // Left and right take turns from the outside in, such that neither ear hears a sharp or a flat chord.
     std::vector<size_t> order ((size_t) count);
@@ -188,12 +190,14 @@ std::vector<Voice> Caster::cast (const Heard& heard, const Settings& settings, d
         if (const double cost = prediction.cost (voices, main); cost < bestCost) { bestCost = cost; best = std::move (voices); }
     }
     improve (best, main, prediction, bestCost, random, 110);
+    // (Pressing the key again leaves the line-up as it is, so only the phases are drawn again.)
+    if (settings.press > 0) random = Random ((std::uint32_t) settings.take * 7919u + 17u + 104729u * (std::uint32_t) settings.press);
 
     // ...then only new phases for every other attack, as a synth gives every note its own.
     const int tries = std::clamp (3000 / (int) heard.segments.size(), 20, 120);
     for (size_t s = 0; s < heard.segments.size(); ++s)
     {
-        if (s == main) continue;
+        if (s == main && settings.press == 0) continue;
         const Prediction here (heard.segments[s], seconds (s), heard.splitHz, settings.detune);
         double cost = 1.0e30;
         for (int i = 0; i < tries / 2; ++i)

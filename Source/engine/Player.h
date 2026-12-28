@@ -12,7 +12,10 @@ class Player
 public:
     struct Sound
     {
-        uni::Stems stems;
+        std::shared_ptr<const uni::Stems> stems;
+        // The same key pressed again. An old synth never does the same thing twice, so keys take turns with
+        // these. The Play button and the file you drag out always use `stems`.
+        std::vector<std::shared_ptr<const uni::Stems>> again;
         int root = 60;      // the key on which it sounds as it is
         bool loops = false; // goes round for as long as a key is held
         int file = 0;       // two versions of the same file have the same number
@@ -23,7 +26,8 @@ public:
     void render (juce::AudioBuffer<float>&, const juce::MidiBuffer&); // adds nothing: overwrites
     void setMix (bool on, float blendNow, float widthNow) { mixOn = on; mixBlend = blendNow; mixWidth = widthNow; }
 
-    // From any thread but the audio thread. A new version of the same file takes over in mid-note.
+    // From any thread but the audio thread. A new version of the same file takes over in mid-note (unless only
+    // `again` is new).
     void setSound (SoundPtr);
     void collect(); // now and then: frees what's no longer played
 
@@ -38,6 +42,7 @@ private:
     struct Note
     {
         SoundPtr sound;
+        const uni::Stems* stems = nullptr; // one of the sound's
         double at = 0.0, step = 1.0;
         float velocity = 1.0f, fade = 0.0f, fadeStep = 0.0f; // fade goes from 0 to 1 at the start, and to 0 at the end
         int key = -1; // -1: the preview
@@ -57,6 +62,7 @@ private:
     std::array<Note, 32> notes;
     std::vector<float> scratch[2];
     juce::uint32 clock = 0;
+    size_t presses = 0; // of keys
     float bloom = 0.0f, bloomBefore = 0.0f, blend = 0.75f, width = 0.8f; // smoothed
     bool pedal = false;
 

@@ -120,7 +120,7 @@ const dials = [
   ['detune', 'cents', 0, 100, 0, 'How far apart the outermost voices are tuned'],
   ['width', '%', 0, 100, 1, 'How far the voices spread to the sides'],
   ['blend', '%', 0, 100, 1, 'The original against the added voices. 75: all about as loud'],
-  ['analog', '%', 0, 100, 1, 'An old synth: oscillators that are never quite in tune, a filter for every voice, and one warm circuit for them all'],
+  ['analog', '%', 0, 100, 1, 'An old synth: oscillators that are never quite the same, three on every card, a filter that growls when it is pushed, and one warm circuit for all'],
   ['volume', 'dB', -48, 6, .5, 'How loud it all is'],
 ];
 $('dials').innerHTML = dials.map(([n, , a, b, step, tip]) => `<label title="${tip}">${n}<output for="${n}"></output><input type="range" id="${n}" ${step ? `min="${a}" max="${b}" step="${step}"` : 'min="0" max="1" step="0.002"'}></label>`).join('');
@@ -220,7 +220,7 @@ function balance() {
   const [notes, middle, sides] = layers.energies, w = settings.width / 100, b = settings.blend / 100, added = middle + w * w * sides;
   if (added <= 1e-12 || notes <= 1e-12) return none;
   const level = Math.sin(Math.PI / 2 * b) * Math.sqrt(notes / added), original = Math.cos(Math.PI / 2 * b), much = b / .75;
-  return { on: 1, notes: original * (1 - b), own: original * b, middle: level, sides: level * w, drive: layers.drive * much, makeup: 1 + (layers.makeup - 1) * much ** 1.5 };
+  return { on: 1, notes: original * (1 - Math.min(1, much)), own: original * Math.min(1, much), middle: level, sides: level * w, drive: layers.drive * much, makeup: 1 + (layers.makeup - 1) * much ** 1.5 };
 }
 // What the circuit adds to a straight line: x / sqrt(1 + x^2) - x, for x up to 8.
 const bent = Float32Array.from({ length: 16385 }, (_, i) => { const x = (i / 8192 - 1) * 8; return x / Math.sqrt(1 + x * x) - x; });

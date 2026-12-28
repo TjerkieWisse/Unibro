@@ -2,7 +2,9 @@
 #include "Caster.h"
 #include "Dsp.h"
 #include "Parallel.h"
+#include "VoiceCard.h"
 
+#include <array>
 
 namespace uni
 {
@@ -160,10 +162,11 @@ Analysis analyse (const Audio& notes, const Heard& heard)
 }
 
 // Slow wandering, in cents. Never repeats within a sound, and always the same for the same voice. An old
-// oscillator that has warmed up mostly keeps its own error (that's Voice::tune) and moves only a little.
+// oscillator that has warmed up keeps its own error (that's Voice::tune) and hardly moves: two of a real
+// Minimoog's stay within 0.3 cents for five seconds (see docs/RESEARCH.md).
 struct Wander
 {
-    Wander (std::uint32_t seed, float amount)
+    Wander (std::uint32_t seed, float amount, double from) : start (from)
     {
         Random random (seed);
         for (auto& w : waves) w = { random.between (0.06f, 0.55f), random.between (0.0f, 6.283f), amount * random.between (0.5f, 1.0f) };
@@ -171,50 +174,50 @@ struct Wander
     double at (double seconds) const
     {
         double sum = 0.0;
-        for (auto& w : waves) if (w.depth != 0.0f) sum += w.depth * std::sin (2.0 * pi * w.hz * seconds + w.phase);
+        for (auto& w : waves) if (w.depth != 0.0f) sum += w.depth * std::sin (2.0 * pi * w.hz * (start + seconds) + w.phase);
         return sum;
     }
     struct Wave { float hz, phase, depth; } waves[3];
+    double start;
 };
 
-// A voice's own low-pass: four stages in a row with a bit of feedback, which makes 24 dB per octave. Every
-// voice's is set a little differently and closes at its own pace, as parts are never exactly the same.
-struct Ladder
+// No two oscillators make exactly the same wave: every overtone is a bit louder in one than in the other. On
+// that same Minimoog it's 2 dB between two oscillators, so 1.4 dB for each.
+struct Shape
 {
-    Ladder (std::uint32_t seed, float amount, bool closes) : analog (amount)
+    Shape (std::uint32_t seed, float amount)
     {
-        Random random (seed ^ 0x5bd1e995u);
-        offset = analog * random.between (-0.24f, 0.24f);
-        opening = closes ? analog * random.between (0.7f, 1.1f) : 0.0f;
-        pace = random.between (0.16f, 0.42f);
-    }
-    // In Hz, for a note of `pitch` that started so many seconds ago: at the usual setting it closes to 3.4 kHz
-    // for an A2, at the full one to 1.4 kHz. It follows the keys by a third, one of a Minimoog's settings.
-    double cutoff (double pitch, double seconds) const
-    {
-        const double octaves = 14.7 - (5.2 - analog) * analog + std::log2 (pitch / 110.0) / 3.0 + offset + opening * std::exp (-std::max (0.0, seconds) / pace);
-        return std::exp2 (octaves);
-    }
-    static void filter (float* re, float* im, int bins, double binHz, double cutoff)
-    {
-        constexpr float feedback = 1.0f; // a rise of 2 dB before it falls off (at 4 it would sing by itself)
-        const float scale = (float) (binHz * binHz / (cutoff * cutoff));
-        for (int k = 0; k < bins; ++k)
+        Random random (seed ^ 0x2f6e2b1u);
+        for (auto& g : gains)
         {
-            // How loud (1 + jx)^4 + feedback is, with u = x^2. No turning: every voice has its own phase as it is.
-            const float u = scale * (float) k * (float) k, a = 1.0f + feedback - 6.0f * u + u * u, b = 1.0f - u;
-            const float g = (1.0f + feedback) / std::sqrt (a * a + 16.0f * u * b * b);
-            re[k] *= g;
-            im[k] *= g;
+            const float normal = (random.unit() + random.unit() + random.unit() + random.unit() - 2.0f) * 1.732f;
+            g = std::pow (10.0f, amount * std::clamp (normal, -2.0f, 2.0f) / 20.0f);
         }
+        gains[0] = 1.0f;
+        gains[1] = std::sqrt (gains[1]); // (the fundamental hardly depends on the shape)
     }
-    const float analog;
-    float offset, opening, pace;
+    float at (double overtone) const
+    {
+        const double x = std::clamp (overtone, 0.0, (double) gains.size() - 1.001);
+        const auto i = (size_t) x;
+        return gains[i] + (float) (x - (double) i) * (gains[i + 1] - gains[i]);
+    }
+    std::array<float, 160> gains;
+};
+
+// An oscillator: how it differs from the one in the recording.
+struct Oscillator
+{
+    Oscillator (const Voice& v, float analog, int press) : voice (v), wander (v.seed, 0.25f * analog * (1.0f + 0.06f * std::abs (v.cents)), 41.7 * press), shape (v.seed, 2.15f * analog) {}
+    const Voice& voice;
+    Wander wander;
+    Shape shape;
 };
 
 // Adds the voice to nothing: returns it as it is, a bit longer than the sound when that loops.
-std::vector<Channel> sing (const Analysis& a, const Voice& voice, const Wander& wander, const Ladder& ladder, const std::function<bool()>& cancelled)
+std::vector<Channel> sing (const Analysis& a, const Oscillator& oscillator, const std::function<bool()>& cancelled)
 {
+    const auto& voice = oscillator.voice;
     const size_t channels = a.parts.empty() ? 0 : a.parts[0].audio.size();
     std::vector<Channel> out (channels, Channel ((size_t) (a.length + a.seam), 0.0f));
     Fft fft (a.size);
@@ -234,8 +237,7 @@ std::vector<Channel> sing (const Analysis& a, const Voice& voice, const Wander& 
             if (cancelled && f % 16 == 0 && cancelled()) return {};
             const auto& frame = p.frames[f];
             const int centre = a.pad + (int) f * a.hop;
-            const double r = ratio (voice.cents + voice.tune[part] + wander.at ((p.start + (double) f * a.hop) / a.rate));
-            const double cutoff = ladder.analog > 0.0f ? ladder.cutoff (p.pitch, (double) f * a.hop / a.rate) : 0.0;
+            const double r = ratio (voice.cents + voice.tune[part] + oscillator.wander.at ((p.start + (double) f * a.hop) / a.rate));
             const size_t overtones = frame.hz.size();
             turn.assign (overtones, 0.0);
             cosines.resize (overtones);
@@ -245,8 +247,9 @@ std::vector<Channel> sing (const Analysis& a, const Voice& voice, const Wander& 
                 // A detuned oscillator is one that keeps turning a bit faster or slower than the original.
                 turn[i] = f == 0 ? -2.0 * pi * frame.hz[i] * voice.shift[part]
                                  : turnBefore[(size_t) frame.from[i]] + (0.5 * (r + ratioBefore) - 1.0) * frame.turned[i];
-                cosines[i] = (float) std::cos (turn[i]);
-                sines[i] = (float) std::sin (turn[i]);
+                const double gain = oscillator.shape.at (frame.hz[i] / p.pitch);
+                cosines[i] = (float) (gain * std::cos (turn[i]));
+                sines[i] = (float) (gain * std::sin (turn[i]));
             }
             turnBefore = turn;
             ratioBefore = r;
@@ -273,7 +276,6 @@ std::vector<Channel> sing (const Analysis& a, const Voice& voice, const Wander& 
                         y[k] = u * si + v * co;
                     }
                 }
-                if (cutoff > 0.0) Ladder::filter (re.data(), im.data(), bins, a.rate / a.size, cutoff);
                 im[0] = im[(size_t) bins - 1] = 0.0f;
                 fft.inverse (re.data(), im.data(), folded.data());
                 float* s = sum[c].data() + centre - half;
@@ -295,21 +297,15 @@ std::vector<Channel> sing (const Analysis& a, const Voice& voice, const Wander& 
     return out;
 }
 
-Wander wanderOf (const Voice& v, float analog) { return { v.seed, analog * (1.0f + 0.06f * std::abs (v.cents)) }; }
-
-// (A sound that just goes round has no beginning, so nothing opens there.)
-Ladder ladderOf (std::uint32_t seed, float analog, const Heard& heard) { return { seed, analog, ! heard.loops || heard.segments.size() > 1 }; }
-
-// Lays the extra bit at the end over the start. `same`: the two are the same wave, and not just the same sound.
-void closeLoop (std::vector<Channel>& voice, const Analysis& a, bool same)
+// Lays the extra bit at the end over the start.
+void closeLoop (std::vector<Channel>& voice, const Analysis& a)
 {
     for (auto& c : voice)
     {
         for (int i = 0; i < a.seam; ++i)
         {
             const double u = 0.5 * pi * (i + 0.5) / a.seam;
-            const double in = same ? std::sin (u) * std::sin (u) : std::sin (u), out = same ? 1.0 - in : std::cos (u);
-            c[(size_t) i] = (float) (c[(size_t) i] * in + c[(size_t) (a.length + i)] * out);
+            c[(size_t) i] = (float) (c[(size_t) i] * std::sin (u) + c[(size_t) (a.length + i)] * std::cos (u));
         }
         c.resize ((size_t) a.length);
     }
@@ -357,34 +353,53 @@ double energy (const Audio& a)
 // The usual settings: what the circuit is tuned for.
 constexpr float usualBlend = 0.75f, usualWidth = 0.45f;
 
-// Sets the circuit for this sound: how hard it's driven goes by how loud the stack gets, not by how loud the
-// file happens to be.
+// How loud the loud parts are: nine out of ten moments are softer.
+struct Loudest
+{
+    explicit Loudest (double rate) : block (std::max (1, (int) (rate * 0.03))) {}
+    void add (float x)
+    {
+        sum += (double) x * x;
+        if (++count == block) { levels.push_back (sum / block); sum = 0.0; count = 0; }
+    }
+    double level()
+    {
+        if (levels.empty()) levels.push_back (sum / std::max (1, count));
+        const auto loud = levels.begin() + (std::ptrdiff_t) (levels.size() * 9 / 10);
+        std::nth_element (levels.begin(), loud, levels.end());
+        return std::sqrt (*loud);
+    }
+    int block, count = 0;
+    double sum = 0.0;
+    std::vector<double> levels;
+};
+
+// How hard things are driven goes by how loud the sound is, not by how loud the file happens to be. One key
+// goes into a circuit at a time. Notes that go through it together growl at each other, so chords go easy.
+float driveFor (float analog, const Heard& heard) { return std::pow (analog, 1.6f) * (heard.kind == Heard::Kind::note ? 1.0f : 0.6f); }
+
+// The circuit that all cards end up in.
 void warmUp (Stems& s, float analog, const Heard& heard)
 {
     const auto b = balance (s, usualBlend, usualWidth);
     if (b.on == 0.0f) return;
-    const int length = s.original->length(), block = std::max (1, (int) (s.original->rate * 0.03));
-    std::vector<double> levels;
+    const int length = s.original->length();
+    Loudest loudest (s.original->rate);
     double was = 0.0;
     for (size_t side = 0; side < 2; ++side)
     {
         const Stack stack (s, b, side);
         const size_t c = std::min (side, s.notes->channels.size() - 1);
         Ear ear (s.original->rate);
-        double sum = 0.0;
         for (int i = 0; i < length; ++i)
         {
-            sum += (double) stack[i] * stack[i];
+            loudest.add (stack[i]);
             was += ear (s.notes->channels[c][(size_t) i] + s.lows->channels[c][(size_t) i]);
-            if (i % block == block - 1 || i == length - 1) { levels.push_back (sum / block); sum = 0.0; }
         }
     }
-    const auto loud = levels.begin() + (std::ptrdiff_t) (levels.size() * 9 / 10);
-    std::nth_element (levels.begin(), loud, levels.end());
-    const double level = std::sqrt (*loud);
+    const double level = loudest.level();
     if (level < 1.0e-5) return;
-    // One key goes into it at a time. Notes that go through it together growl at each other, so chords go easy.
-    s.drive = (float) (std::pow (analog, 1.6) * (heard.kind == Heard::Kind::note ? 1.0 : 0.6) / level);
+    s.drive = (float) (0.6 * driveFor (analog, heard) / level);
     double is = 0.0;
     const Warmth warmth { s.drive };
     for (size_t side = 0; side < 2; ++side)
@@ -492,8 +507,8 @@ UnisonMaker::Played UnisonMaker::playedIn (const Audio& audio, float splitHz)
 Audio UnisonMaker::voiceOf (const Audio& sound, const Heard& heard, const Voice& voice, float analog)
 {
     const auto a = analyse (sound, heard);
-    auto channels = sing (a, voice, wanderOf (voice, analog), ladderOf (voice.seed, analog, heard), {});
-    if (a.seam > 0) closeLoop (channels, a, false);
+    auto channels = sing (a, Oscillator (voice, analog, 0), {});
+    if (a.seam > 0) closeLoop (channels, a);
     return { sound.rate, std::move (channels) };
 }
 
@@ -520,40 +535,36 @@ std::shared_ptr<const UnisonMaker::Prepared> UnisonMaker::prepare (std::shared_p
     return p;
 }
 
+namespace
+{
+// The voices as they come out of their oscillators, per card: `middle` and `sides` as in Stems.
+struct Mixer { std::vector<Channel> middle, sides; };
+
+// Sends every card's oscillators through its circuit. The recording itself is the first card's third one, so
+// it's in there with them; what it would do in there alone goes to s.own, and what the rest adds to
+// s.middle and s.sides, so that Blend and Width can still be turned while it plays.
+bool throughCards (Stems& s, std::vector<Mixer>& mixers, const UnisonMaker::Prepared&, const Settings&, const std::function<bool()>& cancelled);
+} // namespace
+
 Stems UnisonMaker::make (const Prepared& prepared, const Settings& settings, const std::function<bool()>& cancelled)
 {
     Stems s;
     const auto& audio = *prepared.original;
     const auto& analysis = prepared.analysis;
     auto voices = Caster::cast (prepared.heard, settings, audio.rate);
-    const Audio silent { audio.rate, std::vector<Channel> ((size_t) audio.width(), Channel ((size_t) audio.length(), 0.0f)) };
-    s.middle = s.sides = silent;
+    const float analog = std::clamp (settings.analog, 0.0f, 1.0f);
+    const std::vector<Channel> nothing ((size_t) audio.width(), Channel ((size_t) audio.length(), 0.0f));
+    std::vector<Mixer> mixers (analog > 0.0f ? (size_t) Caster::cards ((int) voices.size() + 1) : 1);
+    for (auto& m : mixers) m.middle = m.sides = nothing;
     Turns adding;
     std::vector<std::vector<Channel>> done (voices.size());
     size_t added = 0;
-    const float analog = std::clamp (settings.analog, 0.0f, 1.0f);
-    s.own = prepared.notes;
-    forEach ((int) voices.size() + (analog > 0.0f ? 1 : 0), [&] (int i)
+    forEach ((int) voices.size(), [&] (int i)
     {
-        if (i == (int) voices.size())
-        {
-            // The original has a filter too, but stays in tune: it's what the others are heard against.
-            Voice v;
-            v.shift.assign (analysis.parts.size(), 0.0f);
-            v.tune = v.shift;
-            Audio own { audio.rate, sing (analysis, v, Wander (0, 0.0f), ladderOf ((std::uint32_t) settings.take + 77u, analog, prepared.heard), cancelled) };
-            if (own.channels.empty()) return;
-            if (analysis.seam > 0) closeLoop (own.channels, analysis, true);
-            if (const double e = energy (own); e > 1.0e-12)
-                for (auto& c : own.channels) for (auto& x : c) x *= (float) std::sqrt (prepared.notesEnergy / e);
-            const Turn mine (adding);
-            s.own = std::make_shared<Audio> (std::move (own));
-            return;
-        }
         auto& v = voices[(size_t) i];
-        auto sung = sing (analysis, v, wanderOf (v, analog), ladderOf (v.seed, analog, prepared.heard), cancelled);
+        auto sung = sing (analysis, Oscillator (v, analog, settings.press), cancelled);
         if (sung.empty()) return;
-        if (analysis.seam > 0) closeLoop (sung, analysis, false);
+        if (analysis.seam > 0) closeLoop (sung, analysis);
         constexpr int columns = 220;
         v.outline.assign (columns, 0.0f);
         const auto& x = sung[0];
@@ -565,11 +576,12 @@ Stems UnisonMaker::make (const Prepared& prepared, const Settings& settings, con
         while (added < done.size() && ! done[added].empty())
         {
             const auto& w = voices[added];
-            for (size_t c = 0; c < s.middle.channels.size(); ++c)
-                for (size_t n = 0; n < s.middle.channels[c].size(); ++n)
+            auto& m = mixers[(size_t) w.card % mixers.size()];
+            for (size_t c = 0; c < m.middle.size(); ++c)
+                for (size_t n = 0; n < m.middle[c].size(); ++n)
                 {
-                    s.middle.channels[c][n] += done[added][c][n] * w.gain;
-                    s.sides.channels[c][n] += done[added][c][n] * w.gain * w.pan;
+                    m.middle[c][n] += done[added][c][n] * w.gain;
+                    m.sides[c][n] += done[added][c][n] * w.gain * w.pan;
                 }
             std::vector<Channel>().swap (done[added]);
             ++added;
@@ -578,15 +590,84 @@ Stems UnisonMaker::make (const Prepared& prepared, const Settings& settings, con
     if (added < voices.size() || (cancelled && cancelled())) return {};
     s.voices = std::move (voices);
     s.notesEnergy = prepared.notesEnergy;
-    s.middleEnergy = energy (s.middle);
-    s.sidesEnergy = energy (s.sides);
-    s.notes = prepared.notes;
+    s.notes = s.own = prepared.notes;
     s.lows = prepared.lows;
     s.original = prepared.original;
     s.loops = prepared.heard.loops;
-    if (analog > 0.0f) warmUp (s, analog, prepared.heard);
+    s.middle = { audio.rate, mixers[0].middle };
+    s.sides = { audio.rate, mixers[0].sides };
+    for (size_t m = 1; m < mixers.size(); ++m)
+        for (size_t c = 0; c < nothing.size(); ++c)
+            for (size_t n = 0; n < nothing[c].size(); ++n)
+            {
+                s.middle.channels[c][n] += mixers[m].middle[c][n];
+                s.sides.channels[c][n] += mixers[m].sides[c][n];
+            }
+    s.middleEnergy = energy (s.middle);
+    s.sidesEnergy = energy (s.sides);
+    if (analog > 0.0f)
+    {
+        if (! throughCards (s, mixers, prepared, settings, cancelled)) return {};
+        warmUp (s, analog, prepared.heard);
+    }
     return s;
 }
+
+namespace
+{
+bool throughCards (Stems& s, std::vector<Mixer>& mixers, const UnisonMaker::Prepared& prepared, const Settings& settings, const std::function<bool()>& cancelled)
+{
+    const float analog = std::clamp (settings.analog, 0.0f, 1.0f);
+    const auto b = balance (s, usualBlend, usualWidth);
+    if (b.on == 0.0f) return true;
+    const auto& notes = prepared.notes->channels;
+    Loudest loudest (s.original->rate);
+    for (auto& c : notes) for (float x : c) loudest.add (b.own * x);
+    // Three oscillators on a card are loud enough to bend: at the usual setting they get to 0.45 on average.
+    const double level = std::sqrt (3.0) * loudest.level();
+    if (level < 1.0e-6) return true;
+
+    std::vector<VoiceCard> cards;
+    for (size_t m = 0; m < mixers.size(); ++m)
+    {
+        cards.push_back (VoiceCard::fromTheBox ((std::uint32_t) settings.take * 131u + 77u * (std::uint32_t) m + 5u, analog, prepared.heard, settings.press));
+        cards.back().drive = (float) (0.9 * driveFor (analog, prepared.heard) / level);
+    }
+    // Left and right go through a card separately, as they are at the usual Blend and Width.
+    std::vector<VoiceCard::Lane> lanes;
+    for (size_t m = 0; m < mixers.size(); ++m)
+        for (size_t c = 0; c < notes.size(); ++c)
+        {
+            auto &left = mixers[m].middle[c], &right = mixers[m].sides[c];
+            for (size_t n = 0; n < left.size(); ++n)
+            {
+                const float middle = b.middle * left[n] + (m == 0 ? b.own * notes[c][n] : 0.0f), side = b.sides * right[n];
+                left[n] = middle - side;
+                right[n] = middle + side;
+            }
+            lanes.push_back ({ &cards[m], &left, &left });
+            lanes.push_back ({ &cards[m], &right, &right });
+        }
+    Audio own { s.original->rate, notes };
+    for (auto& c : own.channels) { for (auto& x : c) x *= b.own; lanes.push_back ({ &cards[0], &c, &c }); }
+    if (! VoiceCard::run (lanes, s.original->rate, s.loops, cancelled)) return false;
+
+    for (size_t c = 0; c < notes.size(); ++c)
+        for (size_t n = 0; n < notes[c].size(); ++n)
+        {
+            float left = 0.0f, right = 0.0f;
+            for (auto& m : mixers) { left += m.middle[c][n]; right += m.sides[c][n]; }
+            s.middle.channels[c][n] = 0.5f * (left + right) - own.channels[c][n];
+            s.sides.channels[c][n] = (right - left) / (2.0f * usualWidth);
+        }
+    s.middleEnergy = energy (s.middle);
+    s.sidesEnergy = energy (s.sides);
+    if (const double e = energy (own); e > 1.0e-12)
+        for (auto& c : own.channels) for (auto& x : c) x *= (float) std::sqrt (prepared.notesEnergy / e);
+    s.own = std::make_shared<Audio> (std::move (own));
+    return true;
+}
+} // namespace
 
 Balance balance (const Stems& s, float blend, float width)
 {
@@ -596,10 +677,11 @@ Balance balance (const Stems& s, float blend, float width)
     if (added <= 1.0e-12 || s.notesEnergy <= 1.0e-12) return {};
     Balance b;
     b.on = 1.0f;
-    // The further it's blended in, the more of the original goes through the filter and the circuit as well.
-    const float original = (float) std::cos (0.5 * pi * blend);
-    b.notes = original * (1.0f - blend);
-    b.own = original * blend;
+    // The further it's blended in, the more of the original goes through the circuit as well: at the usual
+    // Blend all of it.
+    const float original = (float) std::cos (0.5 * pi * blend), through = std::min (1.0f, blend / usualBlend);
+    b.notes = original * (1.0f - through);
+    b.own = original * through;
     b.middle = (float) (std::sin (0.5 * pi * blend) * std::sqrt (s.notesEnergy / added));
     b.sides = b.middle * width;
     b.warmth.drive = s.drive * blend / usualBlend;

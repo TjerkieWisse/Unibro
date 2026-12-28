@@ -42,7 +42,7 @@ private:
     Dial detune { "detune", "cents", "How far apart the voices are tuned" };
     Dial width { "width", "%", "How far the voices spread over left and right. The lows always stay in the middle" };
     Dial blend { "blend", "%", "The original against the added voices. 75: all about as loud" };
-    Dial analog { "analog", "%", "An old synth: oscillators that are never quite in tune, a filter for every voice, and one warm circuit for them all" };
+    Dial analog { "analog", "%", "An old synth: oscillators that are never quite the same, three on every card, a filter that growls when it's pushed, and one warm circuit for all" };
     Dial volume { "volume", "dB", "How loud it plays here. Files you drag out keep the original's loudness" };
     std::array<Dial*, 6> dials { &voices, &detune, &width, &blend, &analog, &volume };
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> attachments;

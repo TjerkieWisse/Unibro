@@ -3,6 +3,7 @@
 #include "core/Caster.h"
 #include "core/Listener.h"
 #include "core/UnisonMaker.h"
+#include "core/VoiceCard.h"
 
 #include <atomic>
 #include <chrono>
@@ -379,15 +380,7 @@ void analog()
     for (auto& v : voices) ++groups[v.cents < -7.0f ? 0 : v.cents > 7.0f ? 2 : 1];
     check (groups[0] == 2 && groups[1] == 2 && groups[2] == 2, "in three groups: below, in tune and above");
 
-    // Its filter: 24 dB per octave, on top of what the sound has by itself.
-    Voice v;
-    v.shift = v.tune = { 0.0f };
-    const auto bright = stack::single (220.0);
-    const auto dull = UnisonMaker::voiceOf (bright, Listener::listen (bright), v, 1.0f);
-    const auto lost = [&] (double hz) { return track (dull.channels[0], hz, 1.0, 1.1, 48000)[0] - track (bright.channels[0], hz, 1.0, 1.1, 48000)[0]; };
-    check (std::abs (lost (440.0)) < 1.0 && lost (7040.0) - lost (14080.0) > 18.0, "its filter takes from 7 to 14 kHz", lost (7040.0) - lost (14080.0), "dB");
-
-    // The circuit: overtones where there were none, and none that don't belong there.
+    // The circuit they all end up in: overtones where there were none, and none that don't belong there.
     const auto through = [] (double hz, float drive, double& wrong)
     {
         constexpr int n = 65536;
@@ -426,6 +419,187 @@ void analog()
     const auto u = unison (one);
     const auto none = mixDown (u.stems, balance (u.stems, 0.0f, 0.45f));
     check (match (one.channels[0], none.channels[0], 0, 2, 48000) > 100.0, "at Blend 0 it's the original");
+}
+
+// Overtones 1 to `count` of `hz`, some of a second long.
+Channel saw (double hz, int count, double seconds, double level)
+{
+    Channel x ((size_t) (seconds * 48000.0));
+    for (size_t i = 0; i < x.size(); ++i)
+        for (int h = 1; h <= count; ++h) x[i] += (float) (level / h * std::sin (2.0 * pi * h * hz * (double) i / 48000.0 + 0.7 * h));
+    return x;
+}
+
+void circuit()
+{
+    std::printf ("\nA voice card\n");
+    const auto through = [] (const VoiceCard& c, const Channel& x, bool round = false)
+    {
+        Channel y (x.size());
+        VoiceCard::run ({ { &c, &x, &y } }, 48000.0, round);
+        return y;
+    };
+    // Next to the same equations, solved by brute force: 24 small steps for every sample.
+    for (const float drive : { 0.05f, 0.5f, 1.5f })
+        for (const float cutoff : { 900.0f, 3400.0f })
+        {
+            VoiceCard c;
+            c.presses = { { 0, cutoff } };
+            c.drive = drive;
+            c.lean = 0.06f;
+            c.ampLean = -0.05f;
+            const auto x = saw (110.0, 12, 0.5, 0.8);
+            std::vector<double> slow (x.begin(), x.end());
+            stack::card (slow, [&] (double) { return (double) cutoff; }, { 1.0, drive, 0.06, -0.05 }, 24);
+            // That one still has the filter's delay, and direct current.
+            const double late = std::round (4.0 / (2.0 * 2.0 * pi * cutoff) * 4.0 * 48000.0) / 4.0, hold = std::exp (-2.0 * pi * 7.0 / 48000.0);
+            double held = 0.0, before = slow[0];
+            Channel padded (slow.size() + 100, 0.0f), truth (slow.size() - 100);
+            for (size_t i = 0; i < slow.size(); ++i) { held = hold * (held + slow[i] - before); before = slow[i]; padded[i + 40] = (float) held; }
+            static const Interpolator interpolator;
+            interpolator.read (padded.data(), 40.0 + late, 1.0, truth.data(), (int) truth.size());
+            const double m = match (truth, through (c, x), 0.05, 0.45, 48000);
+            char what[100];
+            std::snprintf (what, sizeof what, "driven by %.2f, at %4.0f Hz, next to the equations", drive, cutoff);
+            check (m > 38.0, what, m, "dB alike");
+        }
+
+    // 24 dB per octave, once it's well past the cutoff.
+    VoiceCard soft;
+    soft.presses = { { 0, 1000.0f } };
+    soft.drive = 0.01f;
+    const auto tone = [&] (double hz) { return 10.0 * std::log10 (2.0 * power (through (soft, saw (hz, 1, 0.3, 1.0)), 0.1, 0.25, 48000)); };
+    check (std::abs (tone (4000.0) - tone (8000.0) - 24.0) < 1.5, "from 4 to 8 kHz it takes", tone (4000.0) - tone (8000.0), "dB");
+    check (std::abs (tone (150.0)) < 0.5, "and nothing in the lows, but for", tone (150.0), "dB");
+
+    // Two oscillators 20 cents apart, on one card and each on a card of its own. What comes out between their
+    // eighth overtones wasn't in either of them.
+    VoiceCard c;
+    c.presses = { { 0, 3400.0f } };
+    c.drive = 0.6f;
+    const auto a = saw (220.0, 30, 1.6, 0.6), b = saw (220.0 * ratio (20.0), 30, 1.6, 0.6);
+    Channel both = a, apart = through (c, a);
+    const auto other = through (c, b);
+    for (size_t i = 0; i < both.size(); ++i) { both[i] += b[i]; apart[i] += other[i]; }
+    const auto growl = [] (const Channel& x)
+    {
+        const auto line = [&] (double hz)
+        {
+            double re = 0.0, im = 0.0;
+            constexpr int n = 48000;
+            for (int i = 0; i < n; ++i)
+            {
+                const double w = 0.5 - 0.5 * std::cos (2.0 * pi * i / n), angle = 2.0 * pi * hz * i / 48000.0;
+                re += w * x[(size_t) (i + 14400)] * std::cos (angle);
+                im += w * x[(size_t) (i + 14400)] * std::sin (angle);
+            }
+            return re * re + im * im;
+        };
+        const double f = 220.0, g = f * ratio (20.0);
+        double middle = 0.0;
+        for (int k = 2; k < 7; ++k) middle += line ((8 - k) * f + k * g);
+        return 10.0 * std::log10 (middle / (line (8.0 * f) + line (8.0 * g)));
+    };
+    const double shared = growl (through (c, both)), alone = growl (apart);
+    check (shared > -22.0, "two oscillators on one card make new tones between them", shared, "dB");
+    check (alone < shared - 25.0, "(each on a card of its own)", alone, "dB");
+
+    // A key goes down: how fast does it open, and does it close again?
+    VoiceCard key;
+    key.drive = 0.02f;
+    key.presses = { { 0, 800.0f, 0.0f, 0.2f }, { 24000, 800.0f, 2.0f, 0.2f } };
+    const auto high = through (key, saw (3000.0, 1, 1.6, 1.0));
+    const auto level = [&] (double at) { return 10.0 * std::log10 (power (high, at, at + 0.001, 48000)); };
+    const double closed = level (0.4), peak = level (0.5022);
+    check (level (0.5012) > peak - 3.0 && peak > closed + 20.0, "a key opens it within 1.5 ms, by", peak - closed, "dB at 3 kHz");
+    check (level (0.4985) < closed + 1.0, "and not before");
+    check (level (1.55) < closed + 1.5, "and it closes again to within", level (1.55) - closed, "dB");
+
+    // A loop goes round: the filter stands where it stood.
+    VoiceCard round;
+    round.drive = 0.6f;
+    round.presses = { { 0, 900.0f, 1.5f, 0.2f }, { 12000, 1200.0f, 1.5f, 0.2f } };
+    const auto once = saw (100.0, 40, 0.5, 0.5);
+    Channel thrice;
+    for (int i = 0; i < 3; ++i) thrice.insert (thrice.end(), once.begin(), once.end());
+    VoiceCard straight = round;
+    straight.presses.clear();
+    for (int i = 0; i < 3; ++i) for (auto p : round.presses) { p.at += i * 24000; straight.presses.push_back (p); }
+    const auto looped = through (round, once, true), full = through (straight, thrice);
+    const Channel last (full.begin() + 24000, full.begin() + 48000);
+    const double same = match (last, looped, 0.0, 0.5, 48000);
+    check (same > 40.0, "a loop sounds the same as when it's played on and on", same, "dB alike");
+
+    bool fine = true;
+    for (const double rate : { 22050.0, 44100.0, 88200.0, 192000.0 })
+    {
+        VoiceCard loud;
+        loud.presses = { { 0, 20000.0f, 3.0f, 0.1f } };
+        loud.drive = 60.0f; // far beyond anything it will get
+        Random random (4);
+        Channel x (9000), y (9000);
+        for (auto& v : x) v = random.between (-1.0f, 1.0f);
+        VoiceCard::run ({ { &loud, &x, &y } }, rate, false);
+        for (float v : y) fine = fine && std::abs (v) < 4.0f; // (NaN isn't)
+    }
+    check (fine, "stays in one piece with far too much noise, at any rate");
+}
+
+void oscillators()
+{
+    std::printf ("\nOscillators and keys\n");
+    // How much does the same overtone differ between two voices? On a real Minimoog: 2 dB (docs/RESEARCH.md).
+    const auto one = stack::single (110.0);
+    const auto heard = Listener::listen (one);
+    double all = 0.0;
+    int count = 0;
+    for (std::uint32_t seed = 1; seed < 7; ++seed)
+    {
+        std::vector<double> levels[2];
+        for (std::uint32_t which = 0; which < 2; ++which)
+        {
+            Voice v;
+            v.shift = v.tune = { 0.0f };
+            v.seed = seed * 100 + which;
+            const auto x = UnisonMaker::voiceOf (one, heard, v, 0.65f);
+            for (int h = 2; h < 24; ++h) levels[which].push_back (track (x.channels[0], 110.0 * h, 1.0, 1.06, 48000)[0]);
+        }
+        for (size_t i = 0; i < levels[0].size(); ++i, ++count) all += std::pow (levels[0][i] - levels[1][i], 2.0);
+    }
+    const double differ = std::sqrt (all / count);
+    check (differ > 1.4 && differ < 2.6, "the same overtone differs between two oscillators by", differ, "dB");
+
+    // The same key once more: the same synth, but not the same sound.
+    const auto prepared = UnisonMaker::prepare (std::make_shared<Audio> (one), heard);
+    Settings settings;
+    const auto first = UnisonMaker::make (*prepared, settings);
+    settings.press = 1;
+    const auto second = UnisonMaker::make (*prepared, settings), again = UnisonMaker::make (*prepared, settings);
+    bool alike = first.voices.size() == second.voices.size(), moved = false;
+    for (size_t i = 0; alike && i < first.voices.size(); ++i)
+    {
+        const auto &a = first.voices[i], &b = second.voices[i];
+        alike = a.cents == b.cents && a.tune == b.tune && a.pan == b.pan && a.gain == b.gain && a.card == b.card;
+        moved = moved || a.shift != b.shift;
+    }
+    check (alike && moved, "another press: the same oscillators, that are somewhere else in their waves");
+    check (second.middle.channels == again.middle.channels, "and that press is the same every time you open the project");
+    const auto a = sum (mixDown (first, balance (first, 0.75f, 0.45f))), b = sum (mixDown (second, balance (second, 0.75f, 0.45f)));
+    check (match (a, b, 0.0, 1.8, 48000) < 6.0, "you get another sound", match (a, b, 0.0, 1.8, 48000), "dB alike");
+    const double louder = 10.0 * std::log10 (power (b, 0, 2, 48000) / power (a, 0, 2, 48000));
+    check (std::abs (louder) < 1.0, "that's as loud, but for", louder, "dB");
+
+    // Never more than three on a card, and a sharp and a flat one on every card that's full.
+    bool good = true;
+    for (int voices = 3; voices <= 16; ++voices)
+    {
+        const auto line = Caster::cast (heard, { voices, 18.0f, 0.65f, 0 }, 48000);
+        std::vector<int> on ((size_t) Caster::cards (voices), 0);
+        on[0] = 1; // the original
+        for (auto& v : line) { good = good && v.card >= 0 && v.card < (int) on.size(); if (good) ++on[(size_t) v.card]; }
+        for (int n : on) good = good && n >= 1 && n <= 3;
+    }
+    check (good, "with 3 to 16 voices there are never more than three on a card");
 }
 
 void loops()
@@ -535,7 +709,7 @@ void oddities()
 int main (int argc, char** argv)
 {
     // Every group can be run by itself: EngineTest timing
-    const std::pair<const char*, void (*)()> groups[] { { "voices", voices }, { "timing", timing }, { "whole", whole }, { "lows", lowEnd }, { "casting", casting }, { "analog", analog }, { "loops", loops }, { "listening", listening }, { "oddities", oddities } };
+    const std::pair<const char*, void (*)()> groups[] { { "voices", voices }, { "timing", timing }, { "whole", whole }, { "lows", lowEnd }, { "casting", casting }, { "analog", analog }, { "circuit", circuit }, { "oscillators", oscillators }, { "loops", loops }, { "listening", listening }, { "oddities", oddities } };
     for (auto& [name, run] : groups)
         if (argc < 2 || std::strcmp (argv[1], name) == 0) run();
     std::printf (failures == 0 ? "\nAll engine checks passed\n" : "\n%d checks FAILED\n", failures);

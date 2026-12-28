@@ -37,7 +37,8 @@ find_package(Threads REQUIRED)
 set(UNI_CORE
     Source/core/Listener.cpp
     Source/core/Caster.cpp
-    Source/core/UnisonMaker.cpp)
+    Source/core/UnisonMaker.cpp
+    Source/core/VoiceCard.cpp)
 
 set(UNI_PLUGIN
     ${UNI_CORE}

@@ -8,6 +8,7 @@ using namespace uni;
 namespace
 {
 constexpr int outlineColumns = 220;
+constexpr int extraPresses = 3; // so a key sounds the same again after four times
 
 std::vector<float> outlineOf (const Audio& a)
 {
@@ -213,34 +214,56 @@ void UnisonProcessor::make (int mine)
     for (;;)
     {
         std::shared_ptr<const UnisonMaker::Prepared> source;
+        Player::SoundPtr sound;
         Settings s = settings();
         const int asked = wanted;
+        bool longer = false;
         {
             const juce::ScopedLock guard (lock);
             if (mine != file || prepared == nullptr) return;
             source = prepared;
+            longer = view.fileSeconds > 8.0;
             if (made.voices < 0) { s = made; s.voices = -made.voices; }
-            else if (made == s && view.sound != nullptr && view.sound->file == mine) return;
-            view.making = true;
+            else if (made == s && view.sound != nullptr && view.sound->file == mine) sound = view.sound;
+            view.making = sound == nullptr;
         }
-        // Short sounds are done before you've turned the knob further; long ones start again if you do.
-        const bool longer = source != nullptr && view.fileSeconds > 8.0;
-        auto stems = UnisonMaker::make (*source, s, [&] { return longer && wanted != asked; });
-        const juce::ScopedLock guard (lock);
-        view.making = false;
-        if (mine != file) return;
-        if (stems.usable())
+        if (sound == nullptr)
         {
-            auto sound = std::make_shared<Player::Sound>();
-            sound->stems = std::move (stems);
-            sound->loops = view.heard.loops;
-            sound->file = mine;
-            // A note or chord is in tune with your keys; a whole phrase plays as it is on C3.
-            if (view.heard.midi >= 0 && view.heard.segments.size() == 1) sound->root = view.heard.midi;
-            made = s;
-            view.sound = sound;
-            player.setSound (sound);
-            sendChangeMessage();
+            // Short sounds are done before you've turned the knob further; long ones start again if you do.
+            auto stems = std::make_shared<const Stems> (UnisonMaker::make (*source, s, [&] { return longer && wanted != asked; }));
+            const juce::ScopedLock guard (lock);
+            view.making = false;
+            if (mine != file) return;
+            if (stems->usable())
+            {
+                auto fresh = std::make_shared<Player::Sound>();
+                fresh->stems = std::move (stems);
+                fresh->loops = view.heard.loops;
+                fresh->file = mine;
+                // A note or chord is in tune with your keys; a whole phrase plays as it is on C3.
+                if (view.heard.midi >= 0 && view.heard.segments.size() == 1) fresh->root = view.heard.midi;
+                made = s;
+                sound = view.sound = fresh;
+                player.setSound (fresh);
+                sendChangeMessage();
+            }
+        }
+        // What you'd play on keys gets a few more presses, while you can already hear the first.
+        if (sound != nullptr && sound->again.empty() && s.analog > 0.0f && ! longer)
+        {
+            auto more = std::make_shared<Player::Sound> (*sound);
+            for (s.press = 1; s.press <= extraPresses && wanted == asked; ++s.press)
+            {
+                auto press = std::make_shared<const Stems> (UnisonMaker::make (*source, s, [&] { return wanted != asked; }));
+                if (press->usable()) more->again.push_back (std::move (press));
+            }
+            const juce::ScopedLock guard (lock);
+            if (mine != file) return;
+            if ((int) more->again.size() == extraPresses)
+            {
+                view.sound = more;
+                player.setSound (more);
+            }
         }
         if (wanted == asked) return;
     }
@@ -277,7 +300,7 @@ juce::File UnisonProcessor::writeUnison (const juce::File& target) const
 {
     const auto v = getView();
     if (v.sound == nullptr || ! target.getParentDirectory().createDirectory()) return {};
-    const auto mix = mixDown (v.sound->stems, balance (v.sound->stems, blend->load() / 100.0f, width->load() / 100.0f));
+    const auto mix = mixDown (*v.sound->stems, balance (*v.sound->stems, blend->load() / 100.0f, width->load() / 100.0f));
     return MediaReader::writeWav (target, mix) ? target : juce::File();
 }
 

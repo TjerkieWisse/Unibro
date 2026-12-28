@@ -148,7 +148,7 @@ void Stage::setView (const UnisonProcessor::View& v)
     {
         std::vector<const uni::Voice*> up, down;
         float widest = 1.0f;
-        for (auto& voice : view.sound->stems.voices)
+        for (auto& voice : view.sound->stems->voices)
         {
             (voice.cents >= 0.0f ? up : down).push_back (&voice);
             widest = std::max (widest, std::abs (voice.cents));
@@ -213,7 +213,7 @@ void Stage::advance (double seconds, bool on, float loudest, float detune, float
     moving = approach (width, widthNow, glideShare) || moving;
     if (ready())
     {
-        moving = approach (count, (float) view.sound->stems.voices.size() + 1.0f, glideShare, 0.005f) || moving;
+        moving = approach (count, (float) view.sound->stems->voices.size() + 1.0f, glideShare, 0.005f) || moving;
         moving = moving || arrival < 1.0f;
         arrival = std::min (1.0f, arrival + (float) seconds * 1.2f);
         for (auto* lines : { &above, &below })
@@ -349,7 +349,7 @@ void Stage::paint (juce::Graphics& g)
     }
     if (ready())
     {
-        if (bloom > 0.5f) write (juce::String ((int) view.sound->stems.voices.size() + 1) + " voices", "drag me into your track", true, over == 1 ? theme::ink : theme::grey);
+        if (bloom > 0.5f) write (juce::String ((int) view.sound->stems->voices.size() + 1) + " voices", "drag me into your track", true, over == 1 ? theme::ink : theme::grey);
         else write ("1 voice", "press the button", true, theme::grey);
     }
 }

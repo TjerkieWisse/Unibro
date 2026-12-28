@@ -23,7 +23,7 @@ By FortyVolts. Runs as VST3, Audio Unit (Logic, GarageBand) and as an app, on ma
 | **detune** | How far the outermost voices are from the middle, in cents |
 | **width** | 0: everything in the middle. 100: the voices all the way at the sides |
 | **blend** | The original against the added voices. At 75 all are about equally loud |
-| **analog** | From clean copies (0) to an old synth: oscillators that are never quite in tune, a filter for every voice, and one warm circuit for them all |
+| **analog** | From clean copies (0) to an old synth: oscillators that are never quite the same, three on every card, a filter that growls when it's pushed, and one warm circuit for all |
 | **volume** | The loudness doesn't change when you press the button or turn the others. This one is for you |
 
 **New take** makes the same unison again with other phases and another spacing. **Double-click** a setting to put it back. Click the white line to hear the sound from there.
@@ -34,14 +34,18 @@ Everything is saved inside the project, your sound included, so it still works w
 
 ## What makes it analog
 
-Old Moog-style synths are famous for their unison, and not because they're precise. **analog** brings in the four things that make the difference:
+Old Moog-style synths are famous for their unison, and not because they're precise. **analog** brings in what makes the difference:
 
 - **Three groups.** Each voice of such a synth has three oscillators: one in tune, one a bit above, one a bit below. So the voices come in three bundles, where a supersaw spreads them evenly. You can see it in the lines.
-- **Never quite in tune.** Every voice is a few cents out, by its own amount, and out by the same amount again when a key comes back. It hardly drifts. Even at detune 0 the sound keeps moving.
-- **A ladder filter each.** 24 dB per octave with a little resonance. No two are set the same, and each opens at the attack and closes at its own pace.
-- **One circuit for all.** The whole stack is pushed into it together. Where the voices add up it gives way, so what would be a jump in loudness becomes a change of colour.
+- **Never quite the same.** Every oscillator is a few cents out, by the same amount again when a key comes back, and its wave has a slightly different shape. Even at detune 0 the sound keeps moving.
+- **Voice cards that growl.** Oscillators don't each get a filter: three share a card, with one mixer, one ladder filter and one amplifier. We simulate that circuit sample by sample, bends included. Push it and the oscillators push each other around in there, which makes tones that weren't in any of them.
+- **A snap.** Every key opens the filters in a millisecond, and each closes at its own pace.
+- **One circuit for all.** The cards end up in it together. Where they add up it gives way, so what would be a jump in loudness becomes a change of colour.
+- **No key press is the same.** Play a short sound with MIDI and the key sounds a little different four times in a row. The Play button and the file you drag out always give the first of those.
 
-At 0 you get the clean unison: brighter, and better for wide, glassy supersaws. For those, turn width and detune up as well.
+With **voices** at 3 it's a single card, like a Minimoog. At 16 it's six cards, close to a Memorymoog. At analog 0 you get the clean unison: brighter, and better for wide, glassy supersaws. For those, turn width and detune up as well.
+
+It's a model, made from the circuit's equations and from what's been written about these synths. We checked two of its settings against a recording of a real Minimoog, but haven't had one here to compare it with. [What we know and what we don't](docs/RESEARCH.md#what-a-real-one-told-us).
 
 ## Why it isn't a chorus
 
@@ -49,7 +53,7 @@ On a synth, unison is easy: start seven oscillators instead of one. A finished s
 
 | Pitched copies | Unibro |
 |---|---|
-| Start in step, so every note begins with a "laser zap": in our test 9.1 dB louder than it should | Every voice starts somewhere else in its wave: 0.2 dB off. (With analog at 65 the circuit then rounds the attack by 1 to 2.5 dB) |
+| Start in step, so every note begins with a "laser zap": in our test 9.1 dB louder than it should | Every voice starts somewhere else in its wave: 0.2 dB off. (With analog at 65 the circuits then round the attack, by 1 dB on average) |
 | Run faster or slower, so loops fall apart | Each voice is turned overtone by overtone inside the original's timing. After 7 seconds it's still in place |
 | Smear attacks and drums | Hits and clicks aren't copied at all. They stay in the middle, once |
 | Make lows swell and vanish | The lows get no extra voices. They stay in the middle, and the 55 Hz of a bass moves less than 1 dB |
@@ -62,12 +66,13 @@ The research behind it, with sources and measurements, is in [docs/RESEARCH.md](
 
 ## How it works
 
-No AI and nothing to download. A two-second note takes about a tenth of a second.
+No AI and nothing to download. A two-second note takes a bit over a tenth of a second.
 
 1. **Listen** (`Source/core/Listener`). Where are the attacks? Is it a note, a chord or noise, and which one? Which overtones does it have? Does it loop? What unison suits it?
 2. **Cast** (`Source/core/Caster`). Tune the voices in three groups, or spread them the uneven way the Roland JP-8000 does. Share them out over left and right so neither side sounds out of tune, and pick the phases.
-3. **Make the voices** (`Source/core/UnisonMaker`). Take apart what's played and what hits. Then turn every overtone of what's played at the speed that a detuned oscillator would, and start afresh at every attack. Every voice goes through its own filter.
-4. **Mix** (`Source/engine/Player`). The layers stay separate, so the button, blend and width work instantly, while it plays. The circuit is here too, one for every key.
+3. **Make the voices** (`Source/core/UnisonMaker`). Take apart what's played and what hits. Then turn every overtone of what's played at the speed that a detuned oscillator would, and start afresh at every attack.
+4. **Send them through the cards** (`Source/core/VoiceCard`). Three to a card, at about 192 kHz: mixer, ladder filter, amplifier.
+5. **Mix** (`Source/engine/Player`). The layers stay separate, so the button, blend and width work instantly, while it plays. The last circuit is here too, one for every key.
 
 ## Building
 
@@ -82,7 +87,7 @@ The plugins end up in `build/Unibro_artefacts/Release`. Every push also builds a
 
 ### Tests
 
-- `UniEngineTest`: compares the engine with synths made in the test, where the right answer is known, a simulated analog stack among them (`tests/AnalogStack.h`). `UniEngineTest timing` runs one group.
+- `UniEngineTest`: compares the engine with synths made in the test, where the right answer is known, a simulated analog stack among them, that solves the circuit another way (`tests/AnalogStack.h`). `UniEngineTest timing` runs one group.
 - `UniPluginTest <folder>` (configure with `-DUNI_BUILD_SCREENSHOT=ON`): drives the whole plugin (dropping files, pressing the button, MIDI, exporting, saving and reopening, changing everything while it plays) and saves pictures of the window.
 - CI also runs [pluginval](https://github.com/Tracktion/pluginval) and Apple's `auval`.
 - `UniTool` is the button without the plugin: `UniTool in.wav out.wav voices=9 detune=25`.
