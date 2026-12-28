@@ -6,6 +6,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-${CLANG:-clang++-18} --target=wasm32-wasi -std=c++17 -O3 -msimd128 -fno-exceptions -fno-rtti -DUNI_NO_THREADS -ISource \
+${CLANG:-clang++-18} --target=wasm32-wasi -std=c++17 -O3 -msimd128 -fno-exceptions -fno-rtti -ISource \
     web/engine.cpp Source/core/*.cpp -mexec-model=reactor -Wl,--strip-all -o "$work/engine.wasm"
 python3 web/pack.py "$work/engine.wasm" "$1"

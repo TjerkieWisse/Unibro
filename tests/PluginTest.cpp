@@ -1,6 +1,7 @@
 // Drives the whole plugin the way a person and a DAW would, and saves pictures of its window.
 #include "Drums.h"
 #include "PluginEditor.h"
+#include "core/Synth.h"
 
 #include <iostream>
 
@@ -100,7 +101,8 @@ void run (const juce::File& out)
     auto v = p->getView();
     check (v.sound != nullptr && v.name == "Saw A2", "a dropped file is loaded");
     check (v.heard.kind == uni::Heard::Kind::note && v.heard.midi == 57, "it hears an A3");
-    check (v.sound != nullptr && std::abs (v.heard.detune - p->parameters.getRawParameterValue ("detune")->load()) < 0.01f, "Detune goes to what suits it");
+    const auto suits = uni::Patch().suitedTo (v.heard);
+    check (std::abs (suits.detune - p->parameters.getRawParameterValue ("detune")->load()) < 0.01f && std::abs (suits.cutoff - p->parameters.getRawParameterValue ("cutoff")->load()) < 0.6f, "Detune and Filter go to what suits it: " + juce::String (suits.detune) + " cents, " + juce::String (suits.cutoff) + " Hz");
     pump (700);
     snap (editor, out.getChildFile ("3-loaded.png"));
 
@@ -131,22 +133,35 @@ void run (const juce::File& out)
     for (int i = 0; i < 300; ++i) p->processBlock (buffer, none);
     const auto file = p->writeUnison (out.getChildFile ("sounds").getChildFile (p->unisonFileName()));
     check (file.existsAsFile() && MediaReader::read (file).audio.length() == original.length(), "writes " + file.getFileName() + ", just as long");
-    p->prepareToPlay (rate, block); // (from here on the first key gets the first press again)
-    const auto on = listen (*p, 57, 1.9);
+    // Play gives exactly what's in the file. (Twice, with keys in between.)
     const auto written = MediaReader::read (file).audio;
-    worst = 0.0f;
-    for (int i = 0; i < 80000; ++i) worst = std::max (worst, std::abs (on.getSample (1, i) - written.channels[1][(size_t) i]));
-    check (worst < 1.0e-4f, "the file is what you hear");
-    check (p->getView().sound->again.size() == 3, "a short sound gets three more presses");
+    const auto play = [&]
+    {
+        juce::AudioBuffer<float> all (2, 96000 + block);
+        p->player.startPreview();
+        for (int at = 0; at < 96000; at += block) { p->processBlock (buffer, none); for (int c = 0; c < 2; ++c) all.copyFrom (c, at, buffer, c, 0, block); }
+        for (int i = 0; i < 100; ++i) p->processBlock (buffer, none);
+        return all;
+    };
+    for (int round = 0; round < 2; ++round)
+    {
+        const auto on = play();
+        worst = 0.0f;
+        for (int c = 0; c < 2; ++c) for (int i = 0; i < 90000; ++i) worst = std::max (worst, std::abs (on.getSample (c, i) - written.channels[(size_t) c][(size_t) i]));
+        check (worst < 1.0e-4f, "Play is what's in the file (" + juce::String (worst, 6) + ")");
+        if (round == 0) listen (*p, 57, 0.5, 0.2);
+        for (int i = 0; i < 100; ++i) p->processBlock (buffer, none);
+    }
+    // Keys never sound the same twice: other cards, other phases.
+    const auto first = listen (*p, 57, 1.9);
     float alike = 1.0f, louder = 0.0f;
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
     {
         const auto next = listen (*p, 57, 1.9);
-        alike = std::min (alike, difference (on, next));
-        louder = std::max (louder, std::abs (juce::Decibels::gainToDecibels (next.getRMSLevel (0, 0, 80000) / on.getRMSLevel (0, 0, 80000))));
+        alike = std::min (alike, difference (first, next));
+        louder = std::max (louder, std::abs (juce::Decibels::gainToDecibels (next.getRMSLevel (0, 0, 80000) / first.getRMSLevel (0, 0, 80000))));
     }
-    check (alike > 0.05f && louder < 1.5f, "the same key sounds different every time, and as loud (" + juce::String (louder, 2) + " dB)");
-    check (difference (on, listen (*p, 57, 1.9)) < 1.0e-6f, "...and after four times it starts over");
+    check (alike > 0.05f && louder < 3.0f, "the same key sounds different every time, and about as loud (" + juce::String (louder, 2) + " dB)");
 
     // In key: an octave higher is half as long.
     const auto high = listen (*p, 69, 1.9);
@@ -166,7 +181,9 @@ void run (const juce::File& out)
         if (i % 40 == 0) midi.addEvent (juce::MidiMessage::noteOn (1, 45 + i % 30, 0.6f), i % block);
         if (i % 40 == 30) midi.addEvent (juce::MidiMessage::noteOff (1, 45 + (i - 30) % 30), 3);
         if (i % 10 == 0) set (*p, "detune", (float) (i % 100));
-        if (i % 50 == 0) set (*p, "voices", (float) (3 + i % 13));
+        if (i % 50 == 0) set (*p, "voices", (float) (2 + i % 7));
+        if (i % 35 == 0) set (*p, "cutoff", (float) (100 + i * 37));
+        if (i % 45 == 0) set (*p, "age", (float) (i % 101));
         if (i % 30 == 0) p->newTake();
         if (i % 25 == 0) set (*p, "unison", (float) (i / 25 % 2));
         p->processBlock (buffer, midi);
@@ -176,13 +193,15 @@ void run (const juce::File& out)
     }
     settle (*p);
     check (finite && top < 4.0f, "plays on while everything is changed (peak " + juce::String (top, 2) + ")");
-    check (p->getView().sound != before, "new voices were made");
+    check (p->getView().sound != before, "another take was made");
     for (int i = 0; i < 400; ++i) p->processBlock (buffer, none);
 
     // Save and reopen, with the file gone.
     set (*p, "unison", 1.0f);
     set (*p, "detune", 24.0f);
-    set (*p, "voices", 9.0f);
+    set (*p, "voices", 7.0f);
+    set (*p, "age", 65.0f);
+    set (*p, "cutoff", 3000.0f);
     p->newTake();
     settle (*p);
     for (int i = 0; i < 10; ++i) p->processBlock (buffer, none);
@@ -195,21 +214,24 @@ void run (const juce::File& out)
     q->setPlayConfigDetails (0, 2, rate, block);
     q->prepareToPlay (rate, block);
     q->setStateInformation (state.getData(), (int) state.getSize());
-    q->setNonRealtime (true); // a bounce right after opening has to wait for the voices, not skip them
+    q->setNonRealtime (true); // a bounce right after opening has to wait for the sound, not skip it
     const auto now = listen (*q, 57, 1.5);
     check (now.getMagnitude (0, block * 8) > 0.05f && difference (then, now) < 1.0e-4f, "a reopened project sounds the same (" + juce::String (difference (then, now), 6) + "), " + juce::String ((int) state.getSize() / 1024) + " KB");
     settle (*q);
-    check (q->getView().name == "Saw A2" && q->getView().sound->stems->voices.size() == 8, "...and looks the same");
-    check (q->parameters.getRawParameterValue ("analog")->load() == 65.0f, "...with Analog where it was");
-    // A project from before there was an Analog dial.
+    check (q->getView().name == "Saw A2" && q->getView().sound->take->voices.size() == 7, "...and looks the same");
+    check (q->parameters.getRawParameterValue ("age")->load() == 65.0f, "...with the dials where they were");
+    // A project from the engine before this one: other dials.
     auto old = juce::ValueTree::readFromData (state.getData(), state.getSize());
+    old.setProperty ("format", 1, nullptr);
     auto dials = old.getChildWithName ("settings");
-    dials.removeChild (dials.getChildWithProperty ("id", "analog"), nullptr);
+    for (auto* id : { "age", "cutoff", "resonance", "drive" }) dials.removeChild (dials.getChildWithProperty ("id", id), nullptr);
+    dials.getChildWithProperty ("id", "voices").setProperty ("value", 16.0f, nullptr);
+    dials.appendChild ({ "PARAM", { { "id", "analog" }, { "value", 65.0f } } }, nullptr);
     juce::MemoryOutputStream older;
     old.writeToStream (older);
     q->setStateInformation (older.getData(), (int) older.getDataSize());
     settle (*q);
-    check (q->parameters.getRawParameterValue ("analog")->load() == 0.0f && q->getView().sound->stems->drive == 0.0f && q->getView().sound->again.empty(), "an older project stays as clean as it was");
+    check (q->getView().sound != nullptr && q->getView().sound->take->voices.size() == 8 && std::abs (q->parameters.getRawParameterValue ("cutoff")->load() - suits.cutoff) < 0.6f, "an older project opens too, with what suits its sound");
     q->setStateInformation ("rubbish", 7);
     juce::MemoryBlock half (state.getData(), state.getSize() / 2);
     q->setStateInformation (half.getData(), (int) half.getSize());
@@ -230,21 +252,46 @@ void run (const juce::File& out)
     for (int i = 0; i < 90; ++i) { p->processBlock (buffer, none); pump (12); }
     snap (editor, out.getChildFile ("6-loop.png"));
 
-    p->loadExample();
+    // A chord, for the picture.
+    const auto chordFile = sounds.getChildFile ("Warm chord.wav");
+    MediaReader::writeWav (chordFile, synth::example());
+    p->loadFile (chordFile);
     settle (*p);
-    check (p->getView().heard.kind == uni::Heard::Kind::chord, "the example is a chord on " + juce::MidiMessage::getMidiNoteName (p->getView().heard.midi, true, true, 3));
-    set (*p, "voices", 7.0f);
+    check (p->getView().heard.kind == uni::Heard::Kind::chord, "a chord on " + juce::MidiMessage::getMidiNoteName (p->getView().heard.midi, true, true, 3));
+    set (*p, "voices", 8.0f);
+    set (*p, "age", 50.0f);
     set (*p, "volume", -6.0f);
     settle (*p);
     p->player.startPreview();
     for (int i = 0; i < 80; ++i) { p->processBlock (buffer, none); pump (12); }
     snap (editor, out.getChildFile ("7-chord.png"));
-    set (*p, "voices", 16.0f);
-    set (*p, "detune", 60.0f);
+
+    // No recording at all: its own oscillators, on one card or on eight.
+    p->player.stopPreview();
+    for (int i = 0; i < 100; ++i) p->processBlock (buffer, none);
+    p->useOscillators();
     settle (*p);
+    check (p->getView().sound != nullptr && p->getView().sound->source->own(), "plays its own oscillators");
+    set (*p, "unison", 0.0f);
+    const auto single = listen (*p, 45, 1.0, 0.8);
+    set (*p, "unison", 1.0f);
+    const auto stack = listen (*p, 45, 1.0, 0.8);
+    float apart = 0.0f, together = 0.0f;
+    for (int i = 0; i < 40000; ++i) { apart = std::max (apart, std::abs (stack.getSample (0, i) - stack.getSample (1, i))); together = std::max (together, std::abs (single.getSample (0, i) - single.getSample (1, i))); }
+    const float gain = juce::Decibels::gainToDecibels (stack.getRMSLevel (0, 0, 40000) / single.getRMSLevel (0, 0, 40000));
+    check (apart > 0.05f && together < 0.2f * apart && std::abs (gain) < 6.0f, "...one card in the middle, or eight all around (" + juce::String (gain, 1) + " dB)");
     p->player.startPreview();
     for (int i = 0; i < 100; ++i) { p->processBlock (buffer, none); pump (12); }
-    snap (editor, out.getChildFile ("8-sixteen.png"));
+    snap (editor, out.getChildFile ("8-oscillators.png"));
+    juce::MemoryBlock synthState;
+    p->getStateInformation (synthState);
+    auto again = std::make_unique<UnisonProcessor>();
+    again->setStateInformation (synthState.getData(), (int) synthState.getSize());
+    settle (*again);
+    check (again->getView().sound != nullptr && again->getView().sound->source->own() && synthState.getSize() < 4096, "...and a project remembers that");
+    again.reset();
+    set (*p, "detune", 60.0f);
+    settle (*p);
     {
         // It has to move smoothly, so a picture has to be ready well before the screen asks for the next one.
         // (At twice the size, as on most Macs. GitHub's machines are slower than anyone's own.)

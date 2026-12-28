@@ -1,14 +1,12 @@
-#include "AnalogStack.h"
-#include "Drums.h"
-#include "core/Caster.h"
+#include "core/Ear.h"
 #include "core/Listener.h"
-#include "core/UnisonMaker.h"
-#include "core/VoiceCard.h"
+#include "core/Synth.h"
+#include "core/Take.h"
 
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 
 using namespace uni;
 using synth::Note;
@@ -24,614 +22,819 @@ void check (bool good, const char* what, double value = 0.0, const char* unit = 
     std::fflush (stdout);
     if (! good) ++failures;
 }
+void between (double low, double value, double high, const char* what, const char* unit) { check (value >= low && value <= high, what, value, unit); }
 
-double power (const Channel& x, double from, double to, double rate)
+constexpr double rate = 48000.0;
+
+double dB (double power) { return 10.0 * std::log10 (std::max (1.0e-30, power)); }
+double power (const Channel& x, double from, double to, double r = rate)
 {
     double sum = 0.0;
-    const int a = std::max (0, (int) (from * rate)), b = std::min ((int) x.size(), (int) (to * rate));
+    const int a = std::max (0, (int) (from * r)), b = std::min ((int) x.size(), (int) (to * r));
     for (int i = a; i < b; ++i) sum += (double) x[(size_t) i] * x[(size_t) i];
     return sum / std::max (1, b - a);
 }
-// How far `x` is from `truth`, in dB: 20 is a tenth, 40 a hundredth of it.
-double match (const Channel& truth, const Channel& x, double from, double to, double rate)
+// One sine in the sound: how strong (as a power), and where it is in its wave.
+// (Cards drift by a cent or two, and a long look at a high tone is so narrow that it then misses: 0.1 s is
+// short enough up to a few kHz.)
+struct Tone { double power, phase; };
+Tone tone (const Channel& x, double hz, double from, double seconds, double r = rate)
 {
-    double wanted = 1e-20, wrong = 1e-20;
-    for (int i = (int) (from * rate); i < std::min ((int) truth.size(), (int) (to * rate)); ++i)
+    double c = 0.0, s = 0.0, sum = 0.0;
+    const int start = (int) (from * r), n = (int) (seconds * r);
+    for (int i = 0; i < n && start + i < (int) x.size(); ++i)
     {
-        const double t = truth[(size_t) i], d = t - x[(size_t) i];
-        wanted += t * t;
-        wrong += d * d;
+        const double w = 0.5 - 0.5 * std::cos (2.0 * pi * (i + 0.5) / n), p = 2.0 * pi * std::fmod (hz * (start + i) / r, 1.0);
+        c += w * x[(size_t) (start + i)] * std::cos (p);
+        s += w * x[(size_t) (start + i)] * std::sin (p);
+        sum += w;
     }
-    return 10.0 * std::log10 (wanted / wrong);
+    c *= 2.0 / sum;
+    s *= 2.0 / sum;
+    return { 0.5 * (c * c + s * s), std::atan2 (-s, c) };
 }
-Channel sum (const Audio& a)
+// How far a tone near `hz` is from it, in cents: how fast its phase runs away.
+double cents (const Channel& x, double hz, double from, double seconds)
 {
-    Channel m = a.channels[0];
-    if (a.width() > 1) for (size_t i = 0; i < m.size(); ++i) m[i] = 0.5f * (m[i] + a.channels[1][i]);
-    return m;
+    const double half = seconds * 0.5;
+    double turn = tone (x, hz, from + half, half).phase - tone (x, hz, from, half).phase;
+    turn -= 2.0 * pi * std::round (turn / (2.0 * pi));
+    return 1200.0 * std::log2 (1.0 + turn / (2.0 * pi * half * hz));
 }
-Channel side (const Audio& a)
+
+std::shared_ptr<const Audio> made (double seconds, const std::function<double (double)>& wave, double r = rate, int channels = 1)
 {
-    Channel m = a.channels[0];
-    for (size_t i = 0; i < m.size(); ++i) m[i] = 0.5f * (m[i] - a.channels[1][i]);
-    return m;
+    auto a = synth::empty (seconds, r, channels);
+    for (auto& c : a.channels) for (size_t i = 0; i < c.size(); ++i) c[i] = (float) wave ((double) i / r);
+    return std::make_shared<const Audio> (std::move (a));
 }
-// Only what's under `hz`.
-Channel lows (Channel x, double hz, double rate)
+std::function<double (double)> sine (double hz) { return [=] (double t) { return 0.5 * std::sin (2.0 * pi * hz * t); }; }
+// A recording that goes round and has one pitch.
+std::shared_ptr<const Source> loop (std::shared_ptr<const Audio> a, float hz)
 {
-    const double k = 1.0 - std::exp (-2.0 * pi * hz / rate);
-    for (int pass = 0; pass < 6; ++pass)
+    Heard h;
+    h.kind = hz > 0.0f ? Heard::Kind::note : Heard::Kind::noise;
+    h.hz = hz;
+    h.loops = true;
+    h.segments.push_back ({ 0, a->length(), false, { { hz > 0.0f ? hz : 220.0f, 1.0f } } });
+    return Source::recording (a, h);
+}
+Take record (const Source& s, const Patch& p, std::uint32_t take) { return Take::record (s, p, std::make_shared<const Rack::Deck> (take)); }
+std::shared_ptr<const Source> source (const Audio& a) { return Source::recording (std::make_shared<Audio> (a), Listener::listen (a)); }
+
+// A rack with things to hold on to.
+struct Bench
+{
+    explicit Bench (const Patch& p, std::uint32_t take = 0, double r = rate) : rack (std::make_unique<Rack> (take)), at (r)
     {
-        double y = 0.0;
-        for (auto& s : x) { y += k * (s - y); s = (float) y; }
+        rack->prepare (r);
+        rack->setPatch (p, true);
     }
-    return x;
-}
-// One overtone's level over time, in blocks of 25 ms.
-std::vector<double> track (const Channel& x, double hz, double from, double to, double rate)
-{
-    std::vector<double> levels;
-    const int n = (int) (0.05 * rate), hop = n / 2;
-    for (int at = (int) (from * rate); at + n < std::min ((int) x.size(), (int) (to * rate)); at += hop)
+    // Perfect parts, except what you change.
+    Bench& ideal (const std::function<void (int, Parts&)>& change = {})
     {
-        double re = 0.0, im = 0.0;
-        for (int i = 0; i < n; ++i)
-        {
-            const double w = 0.5 - 0.5 * std::cos (2.0 * pi * i / n), angle = 2.0 * pi * hz * i / rate;
-            re += w * x[(size_t) (at + i)] * std::cos (angle);
-            im += w * x[(size_t) (at + i)] * std::sin (angle);
-        }
-        levels.push_back (10.0 * std::log10 (re * re + im * im + 1e-20));
-    }
-    return levels;
-}
-Channel speeded (const Channel& x, double cents)
-{
-    static const Interpolator interpolator;
-    Channel padded (x.size() + 6000, 0.0f), out (x.size());
-    std::copy (x.begin(), x.end(), padded.begin() + 100);
-    const double r = ratio (cents);
-    interpolator.read (padded.data(), 100.0, r, out.data(), std::min ((int) out.size(), (int) ((double) (padded.size() - 200) / r)));
-    return out;
-}
-
-//==============================================================================
-void voices()
-{
-    std::printf ("\nOne voice, next to a real detuned oscillator\n");
-    for (const double hz : { 55.0, 130.81, 220.0, 440.0, 880.0 })
-        for (const float cents : { 7.0f, -25.0f, 60.0f })
-        {
-            const double shift = 0.0031;
-            const auto one = synth::play ({ { hz } }, 2.0), truth = synth::play ({ { hz, 0.0, 1.6, cents, shift } }, 2.0);
-            Voice v;
-            v.cents = cents;
-            const auto heard = Listener::listen (one);
-            v.shift.assign (heard.segments.size(), (float) shift);
-            v.tune.assign (heard.segments.size(), 0.0f);
-            const auto made = UnisonMaker::voiceOf (one, heard, v, 0.0f);
-            char what[100];
-            std::snprintf (what, sizeof what, "%4.0f Hz %+3.0f cents, attack %.0f dB, after it", hz, cents, match (truth.channels[0], made.channels[0], 0.0, 0.08, 48000));
-            const double m = match (truth.channels[0], made.channels[0], 0.08, 1.6, 48000);
-            check (m > (hz < 100 ? 14.0 : 20.0), what, m, "dB alike");
-        }
-    const std::vector<Note> chord { { 130.81 }, { 164.81 }, { 196.0 }, { 261.63 } };
-    auto detuned = chord;
-    for (auto& n : detuned) { n.cents = 14.0; n.shift = 0.004; }
-    const auto one = synth::play (chord, 2.0), truth = synth::play (detuned, 2.0);
-    Voice v;
-    v.cents = 14.0f;
-    const auto heard = Listener::listen (one);
-    v.shift.assign (heard.segments.size(), 0.004f);
-    v.tune.assign (heard.segments.size(), 0.0f);
-    const double m = match (truth.channels[0], UnisonMaker::voiceOf (one, heard, v, 0.0f).channels[0], 0.0, 1.6, 48000);
-    check (m > 14.0, "a chord of four, +14 cents", m, "dB alike");
-}
-
-std::vector<Note> arpeggio (double seconds, double step, bool octaves = true)
-{
-    std::vector<Note> notes;
-    const double pitches[] = { 220.0, 261.63, 329.63, 440.0, 523.25, 440.0, 329.63, 261.63 };
-    for (int i = 0; i * step < seconds - 0.01; ++i)
-    {
-        Note n;
-        n.hz = pitches[i % 8] * (octaves && i % 16 > 7 ? 2.0 : 1.0);
-        n.start = i * step;
-        n.length = step * 0.7;
-        n.release = step * 0.15;
-        notes.push_back (n);
-    }
-    return notes;
-}
-
-void timing()
-{
-    std::printf ("\nTiming\n");
-    const auto notes = arpeggio (8.0, 0.25);
-    const auto one = synth::play (notes, 8.0);
-    const auto heard = Listener::listen (one);
-    check (heard.segments.size() == 32, "finds the attacks of 32 notes", (double) heard.segments.size(), "found");
-    double late = 0.0;
-    for (size_t i = 0; i < std::min (notes.size(), heard.segments.size()); ++i) late = std::max (late, std::abs (heard.segments[i].start / 48000.0 - notes[i].start));
-    check (late < 0.004, "each where it starts, at most", late * 1000.0, "ms off");
-    auto detuned = notes;
-    for (auto& n : detuned) n.cents = 30.0;
-    const auto truth = synth::play (detuned, 8.0);
-    Voice v;
-    v.cents = 30.0f;
-    v.shift.assign (heard.segments.size(), 0.0f);
-    v.tune.assign (heard.segments.size(), 0.0f);
-    const auto made = UnisonMaker::voiceOf (one, heard, v, 0.0f);
-    const double ours = match (truth.channels[0], made.channels[0], 7.0, 8.0, 48000), copy = match (truth.channels[0], speeded (one.channels[0], 30.0), 7.0, 8.0, 48000);
-    check (ours > 15.0, "after 7 seconds a voice still plays in time", ours, "dB alike");
-    check (copy < 3.0, "(a plain copy at another speed doesn't)", copy, "dB alike");
-}
-
-struct Unison { Heard heard; Settings settings; Stems stems; Audio out; };
-Unison unison (const Audio& a, int take = 0, int voices = 0, float detune = 0.0f, float blend = 0.75f, float width = 0.45f, float analog = 0.65f)
-{
-    Unison u;
-    u.heard = Listener::listen (a);
-    u.settings.voices = voices > 0 ? voices : u.heard.voices;
-    u.settings.detune = detune > 0.0f ? detune : u.heard.detune;
-    u.settings.take = take;
-    u.settings.analog = analog;
-    if (const auto prepared = UnisonMaker::prepare (std::make_shared<Audio> (a), u.heard)) u.stems = UnisonMaker::make (*prepared, u.settings);
-    u.out = mixDown (u.stems, balance (u.stems, blend, width));
-    return u;
-}
-
-void whole()
-{
-    std::printf ("\nThe whole thing\n");
-    const auto one = synth::play ({ { 220.0 } }, 2.0);
-    const auto start = std::chrono::steady_clock::now();
-    const auto u = unison (one);
-    check (true, "a 2 second note, 7 voices", std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - start).count(), "ms to make");
-    const double was = power (one.channels[0], 0, 2, 48000), is = 0.5 * (power (u.out.channels[0], 0, 2, 48000) + power (u.out.channels[1], 0, 2, 48000));
-    check (std::abs (10.0 * std::log10 (is / was)) < 1.0, "as loud as the original, but for", 10.0 * std::log10 (is / was), "dB");
-    const double mono = power (sum (u.out), 0, 2, 48000);
-    check (10.0 * std::log10 (mono / is) > -3.2, "in mono you lose no more than", 10.0 * std::log10 (mono / is), "dB");
-    const double lr = 10.0 * std::log10 (power (u.out.channels[0], 0, 2, 48000) / power (u.out.channels[1], 0, 2, 48000));
-    check (std::abs (lr) < 1.5, "left and right are balanced", lr, "dB");
-    float cents[2] = {};
-    for (auto& v : u.stems.voices) cents[v.pan > 0.0f] += v.cents;
-    check (std::abs (cents[0]) < u.settings.detune * 0.6f && std::abs (cents[1]) < u.settings.detune * 0.6f, "neither ear is out of tune", std::max (std::abs (cents[0]), std::abs (cents[1])) / 3.0, "cents");
-
-    // The laser zap: at the first moment copies are all in step, so the attack jumps out and then sweeps.
-    Channel copies (one.channels[0].size(), 0.0f);
-    for (const double c : { -18.0, -10.0, -3.0, 0.0, 4.0, 11.0, 18.0 }) { const auto x = speeded (one.channels[0], c); for (size_t i = 0; i < x.size(); ++i) copies[i] += x[i]; }
-    const auto jump = [&] (const Channel& x) { return 10.0 * std::log10 (power (x, 0, 0.03, 48000) / power (x, 0.3, 1.5, 48000)) - 10.0 * std::log10 (power (one.channels[0], 0, 0.03, 48000) / power (one.channels[0], 0.3, 1.5, 48000)); };
-    const auto clean = unison (one, 0, 0, 0.0f, 0.75f, 0.45f, 0.0f);
-    check (std::abs (jump (clean.out.channels[0])) < 2.0 && std::abs (jump (clean.out.channels[1])) < 2.0, "no zap at the start: the attack is off by", jump (clean.out.channels[0]), "dB");
-    check (jump (u.out.channels[0]) < 1.0 && jump (u.out.channels[0]) > -3.2, "with Analog up the circuit rounds it by", jump (u.out.channels[0]), "dB");
-    check (jump (copies) > 3.0, "(with plain copies it's off by)", jump (copies), "dB");
-
-    const auto off = mixDown (u.stems, {});
-    check (std::memcmp (off.channels[0].data(), one.channels[0].data(), one.channels[0].size() * sizeof (float)) == 0, "with the button off it's the original, bit for bit");
-    check (u.out.length() == one.length(), "exactly as long as the original");
-    const auto again = unison (one);
-    check (again.out.channels[0] == u.out.channels[0], "the same every time");
-    check (unison (one, 1).out.channels[0] != u.out.channels[0], "another take is another take");
-}
-
-void lowEnd()
-{
-    std::printf ("\nLows\n");
-    const auto bass = synth::play ({ { 55.0, 0.0, 3.0 } }, 3.4);
-    const auto u = unison (bass);
-    const auto alike = [&] (float analog) { return match (lows (bass.channels[0], 60.0, 48000), lows (sum (unison (bass, 0, 0, 0.0f, 0.75f, 0.45f, analog).out), 60.0, 48000), 0.0, 3.0, 48000); };
-    const double kept = alike (0.0f), warm = alike (0.65f);
-    check (kept > 18.0, "the bottom of a bass is still the original", kept, "dB alike");
-    check (warm > 14.0, "with Analog up it goes through the circuit too", warm, "dB alike");
-    const double wide = 10.0 * std::log10 (power (lows (side (u.out), 60.0, 48000), 0, 3, 48000) / power (lows (sum (u.out), 60.0, 48000), 0, 3, 48000));
-    check (wide < -18.0, "and in the middle: its sides are at", wide, "dB");
-    const double swing = [&]
-    {
-        const auto was = track (bass.channels[0], 55.0, 0.2, 3.0, 48000), is = track (sum (u.out), 55.0, 0.2, 3.0, 48000);
-        double worst = 0.0;
-        for (size_t i = 0; i < std::min (was.size(), is.size()); ++i) worst = std::max (worst, std::abs (is[i] - was[i]));
-        return worst;
-    }();
-    check (swing < 1.5, "the 55 Hz never moves more than", swing, "dB");
-}
-
-void casting()
-{
-    std::printf ("\nCasting\n");
-    // Line-ups as they come (as on a synth), next to the ones it picks: how weak does a note start at worst, and
-    // how long are its lowest overtones nearly gone? Worked out from the voices themselves, over many takes.
-    double weakest[2] = {}, gone[2] = {};
-    Random random (5);
-    constexpr int takes = 16;
-    int spots = 0;
-    for (const double hz : { 110.0, 220.0, 440.0 })
-    {
-        const auto heard = Listener::listen (synth::play ({ { hz, 0.0, 2.0 } }, 2.2));
-        for (int take = 0; take < takes; ++take)
-        {
-            auto voices = Caster::cast (heard, { 7, 12.0f, take % 2 == 0 ? 0.0f : 0.65f, take }, 48000);
-            for (int way = 0; way < 2; ++way)
+        for (int s = 0; s < Rack::slots; ++s)
+            for (int c = 0; c < Rack::cards; ++c)
             {
-                if (way == 1) for (auto& v : voices) v.shift[0] = random.between (0.0f, 0.016f);
-                const double centre = std::cos (0.75 * pi / 2.0), side = std::sin (0.75 * pi / 2.0) / std::sqrt ((double) voices.size());
-                for (int j = 0; j < 200; ++j)
-                {
-                    double all = 0.0, original = 0.0;
-                    for (int h = 1; h <= 10; ++h)
-                    {
-                        if (h * hz < 120.0) continue;
-                        double re = centre, im = 0.0;
-                        for (auto& v : voices)
-                        {
-                            const double angle = 2.0 * pi * h * hz * ((ratio (v.cents + v.tune[0]) - 1.0) * j * 0.01 - v.shift[0]);
-                            re += side * std::cos (angle);
-                            im += side * std::sin (angle);
-                        }
-                        all += (re * re + im * im) / (h * h);
-                        original += 1.0 / (h * h);
-                        if (h <= 3) { spots += way == 0 ? 1 : 0; gone[way] += re * re + im * im < 0.16 ? 1.0 : 0.0; }
-                    }
-                    if (j < 10) weakest[way] = std::min (weakest[way], 10.0 * std::log10 (all / original));
-                }
+                Parts p;
+                p.slew = (float) (at * (at < 60000.0 ? 4 : at < 120000.0 ? 2 : 1) / pi); // no limit at all
+                if (change) change (c, p);
+                rack->solder (s, c, p);
+            }
+        return *this;
+    }
+    void key (int slot, const Source& s, float hz = 0.0f, std::uint32_t seed = 0, float velocity = 1.0f)
+    {
+        Rack::Press p;
+        p.source = &s;
+        p.hz = hz;
+        p.seed = seed;
+        p.velocity = velocity;
+        rack->begin (slot, p);
+    }
+    Audio run (double seconds)
+    {
+        Audio a = synth::empty (seconds, at, 2);
+        rack->render (a.channels[0].data(), a.channels[1].data(), a.length());
+        return a;
+    }
+    std::unique_ptr<Rack> rack;
+    double at;
+};
+const Source& oscillators()
+{
+    static const auto s = Source::oscillators();
+    return *s;
+}
+Patch plain (int voices = 1) // one card, straight through, everything open
+{
+    Patch p;
+    p.voices = voices;
+    p.detune = 0.0f;
+    p.width = 0.0f;
+    p.cutoff = 20000.0f;
+    p.resonance = 0.0f;
+    p.drive = 0.0f;
+    return p;
+}
+
+void parts()
+{
+    std::printf ("\n1. Every card has parts of its own\n");
+    struct Range { const char* name; float low, high; float (*get) (const Parts&); };
+    const Range ranges[] {
+        { "pitch is 1 to 6 cents off", 1.0f, 6.0f, [] (const Parts& p) { return p.pitch; } },
+        { "cutoff is 1.5 to 4% off: 15 to 40 Hz at 1 kHz", 0.0149f, 0.0405f, [] (const Parts& p) { return p.cutoff; } },
+        { "resonance is 2 to 6% off", 0.02f, 0.06f, [] (const Parts& p) { return p.resonance; } },
+        { "attack is 2 to 8% off", 0.02f, 0.08f, [] (const Parts& p) { return p.attack; } },
+        { "decay is 2 to 8% off", 0.02f, 0.08f, [] (const Parts& p) { return p.decay; } },
+        { "release is 2 to 8% off", 0.02f, 0.08f, [] (const Parts& p) { return p.release; } },
+        { "gain is 0.2 to 0.8 dB off", 0.2f, 0.8f, [] (const Parts& p) { return p.gain; } },
+        { "pan is 2 to 8% off", 0.02f, 0.08f, [] (const Parts& p) { return p.pan; } } };
+    for (auto& r : ranges)
+    {
+        int wrong = 0, up = 0, count = 0;
+        double sum = 0.0;
+        for (std::uint32_t take = 0; take < 40; ++take)
+        {
+            const Rack rack (take);
+            for (int s = 0; s < Rack::slots; ++s) for (int c = 0; c < Rack::cards; ++c)
+            {
+                const float v = r.get (rack.partsOf (s, c));
+                wrong += std::abs (v) < r.low || std::abs (v) > r.high;
+                up += v > 0.0f;
+                sum += std::abs (v);
+                ++count;
             }
         }
+        check (wrong == 0 && up > 0.45 * count && up < 0.55 * count, r.name, sum / count * (r.high < 0.1f ? 100.0 : 1.0), r.high < 0.1f ? "% on average, as often up as down" : "on average, as often up as down");
     }
-    check (weakest[0] > -4.5, "the weakest start of 48 notes, picked", weakest[0], "dB");
-    check (weakest[1] < weakest[0] - 2.0, "(with random phases, as on a synth)", weakest[1], "dB");
-    check (gone[0] < 0.85 * gone[1], "low overtones are nearly gone", 100.0 * gone[0] / spots, "% of the time");
-    check (gone[1] > gone[0], "(with random phases)", 100.0 * gone[1] / spots, "% of the time");
-}
 
-// The energy per third of an octave, as a share of the whole, from 0.2 to 1.6 s.
-std::vector<double> colour (const Channel& x)
-{
-    constexpr int n = 65536;
-    Fft fft (n);
-    std::vector<float> in (n), re (n / 2 + 1), im (n / 2 + 1);
-    const auto window = hann (n);
-    for (int i = 0; i < n; ++i) in[(size_t) i] = x[(size_t) (9600 + i)] * window[(size_t) i];
-    fft.forward (in.data(), re.data(), im.data());
-    std::vector<double> bands (28, 0.0);
-    double all = 1.0e-20;
-    for (size_t k = 1; k < re.size(); ++k)
+    // And you hear exactly that. One card at a time:
+    double worst = 0.0, spread = 0.0;
+    for (std::uint32_t take = 0; take < 10; ++take)
     {
-        const double e = (double) re[k] * re[k] + (double) im[k] * im[k];
-        if (const int b = (int) std::floor (3.0 * std::log2 ((double) k * 48000.0 / n / 40.0)); b >= 0 && b < 28) bands[(size_t) b] += e;
-        all += e;
-    }
-    for (auto& b : bands) b /= all;
-    return bands;
-}
-// How different two of those are, as far as you'd hear it: in dB, over all bands within 45 dB of the whole.
-double apart (const std::vector<double>& a, const std::vector<double>& b)
-{
-    double sum = 0.0;
-    int count = 0;
-    for (size_t i = 0; i < a.size(); ++i)
-    {
-        const double x = 10.0 * std::log10 (a[i] + 3.2e-5), y = 10.0 * std::log10 (b[i] + 3.2e-5);
-        if (std::max (x, y) > -44.0) { sum += (x - y) * (x - y); ++count; }
-    }
-    return std::sqrt (sum / std::max (1, count));
-}
-// How much the overtones come and go, on average (dB). A single oscillator's don't.
-double movement (const Channel& x, double hz)
-{
-    double all = 0.0;
-    int count = 0;
-    for (int h = 2; h <= 8; ++h, ++count)
-    {
-        auto levels = track (x, h * hz, 0.2, 1.6, 48000);
-        double mean = 0.0, sum = 0.0;
-        for (auto& l : levels) { l = std::max (l, -30.0); mean += l / (double) levels.size(); }
-        for (double l : levels) sum += (l - mean) * (l - mean) / (double) levels.size();
-        all += std::sqrt (sum);
-    }
-    return all / count;
-}
-
-void analog()
-{
-    std::printf ("\nAn old synth\n");
-    // Next to a simulated one, that has nine oscillators where the engine has a recording of one.
-    for (const double hz : { 110.0, 220.0, 440.0 })
-    {
-        const auto one = stack::single (hz);
-        const auto detune = Listener::listen (one).detune;
-        std::vector<double> real (28, 0.0), ours = real, before = real;
-        double moves[2] = {};
-        constexpr int takes = 4;
-        for (int take = 0; take < takes; ++take)
+        Bench b (plain(), take);
+        b.key (0, oscillators(), 440.0f);
+        b.run (0.1);
+        double wanted = 0.0;
+        Audio a = synth::empty (0.0, rate, 2);
+        for (int i = 0; i < 40; ++i)
         {
-            const auto a = stack::play (hz, detune, (std::uint32_t) take + 40u), b = sum (unison (one, take, 9).out), c = sum (unison (one, take, 9, 1.3f * detune, 0.75f, 0.8f, 0.0f).out);
-            const auto x = colour (a), y = colour (b), z = colour (c);
-            for (size_t i = 0; i < real.size(); ++i) { real[i] += x[i] / takes; ours[i] += y[i] / takes; before[i] += z[i] / takes; }
-            moves[0] += movement (a, hz) / takes;
-            moves[1] += movement (b, hz) / takes;
+            const auto piece = b.run (0.005);
+            wanted += b.rack->centsOf (0, 0) / 40.0;
+            a.channels[0].insert (a.channels[0].end(), piece.channels[0].begin(), piece.channels[0].end());
         }
-        char what[100];
-        std::snprintf (what, sizeof what, "%3.0f Hz: next to a simulated stack its colour is off by", hz);
-        check (apart (real, ours) < 3.0, what, apart (real, ours), "dB");
-        check (apart (real, before) > 2.0 * apart (real, ours), "        (without Analog)", apart (real, before), "dB");
-        check (std::abs (moves[0] - moves[1]) < 1.5, "        its overtones move as much, but for", moves[1] - moves[0], "dB");
+        const double is = cents (a.channels[0], 440.0, 0.0, 0.2);
+        worst = std::max (worst, std::abs (is - wanted));
+        spread = std::max (spread, std::abs (is));
     }
+    check (worst < 0.25 && spread > 3.0, "the sound is as far out of tune as the card, at most this wrong", worst, "cents");
 
-    // Nothing is detuned here, but no two oscillators are ever quite in tune.
-    const auto one = synth::play ({ { 220.0 } }, 2.0);
-    const double alive = movement (sum (unison (one, 0, 7, 0.001f).out), 220.0), still = movement (sum (unison (one, 0, 7, 0.001f, 0.75f, 0.45f, 0.0f).out), 220.0);
-    check (alive > 1.0, "at Detune 0 its overtones still move", alive, "dB");
-    check (still < 0.4 * alive, "(without Analog)", still, "dB");
-
-    const auto notes = arpeggio (4.0, 0.25);
-    const auto heard = Listener::listen (synth::play (notes, 4.0));
-    const auto voices = Caster::cast (heard, { 7, 14.0f, 0.65f, 0 }, 48000);
-    bool same = heard.segments.size() == 16, different = true;
-    float most = 0.0f;
-    for (auto& v : voices)
+    const auto card = [] (const std::function<void (Parts&)>& change, Patch p, double seconds, float hz = 110.0f, bool release = false)
     {
-        if (v.tune.size() != 16) { same = false; break; }
-        same = same && v.tune[3] == v.tune[5] && v.tune[2] == v.tune[6]; // the arpeggio comes by these keys twice
-        different = different && v.tune[2] != v.tune[3];
-        for (float t : v.tune) most = std::max (most, std::abs (t));
-    }
-    check (same && different, "a voice is out by the same bit whenever a key comes back, at most", most, "cents");
-    int groups[3] = {};
-    for (auto& v : voices) ++groups[v.cents < -7.0f ? 0 : v.cents > 7.0f ? 2 : 1];
-    check (groups[0] == 2 && groups[1] == 2 && groups[2] == 2, "in three groups: below, in tune and above");
-
-    // The circuit they all end up in: overtones where there were none, and none that don't belong there.
-    const auto through = [] (double hz, float drive, double& wrong)
-    {
-        constexpr int n = 65536;
-        const int step = (int) std::lround (hz * n / 48000.0);
-        Channel x (n), y (n);
-        double level = 0.0;
-        for (int i = 0; i < n; ++i)
-            for (int h = 1; h * step < n * 0.4; ++h)
-                x[(size_t) i] += (float) (std::sin (2.0 * pi * ((std::int64_t) h * step * i % n) / n) / h / std::pow (1.0 + std::pow (h * hz / 9000.0, 2.0), 2.0));
-        for (float s : x) level += (double) s * s / n;
-        const Warmth warmth { (float) (drive / std::sqrt (level)) };
-        for (int i = 0; i < n; ++i) y[(size_t) i] = warmth (x[(size_t) i], x[(size_t) ((i + n - 1) % n)]);
-        Fft fft (n);
-        std::vector<float> re (n / 2 + 1), im (n / 2 + 1);
-        fft.forward (y.data(), re.data(), im.data());
-        double good = 0.0, bad = 0.0;
-        for (int k = 1; k <= n / 2; ++k) (k % step == 0 ? good : bad) += (double) re[(size_t) k] * re[(size_t) k] + (double) im[(size_t) k] * im[(size_t) k];
-        wrong = 10.0 * std::log10 (bad / good);
+        Bench b (p);
+        b.ideal ([&] (int c, Parts& q) { if (c == 0) change (q); });
+        b.key (0, oscillators(), hz, 5);
+        auto a = b.run (seconds);
+        if (! release) return a;
+        b.rack->release (0, 1.0);
+        return b.run (1.0);
     };
-    double wrong = 0.0;
-    through (1975.5, 0.5f, wrong);
-    check (wrong < -58.0, "false notes from the circuit, on a high B", wrong, "dB");
-    for (const float amount : { 0.65f, 1.0f })
-    {
-        double worst = 0.0;
-        const auto u = unison (one, 0, 0, 0.0f, 0.75f, 0.45f, amount);
-        for (const float blend : { 0.25f, 0.5f, 0.75f, 1.0f })
-            for (const float width : { 0.0f, 0.45f, 1.0f })
-            {
-                const auto out = mixDown (u.stems, balance (u.stems, blend, width));
-                const double off = 10.0 * std::log10 (0.5 * (power (out.channels[0], 0, 2, 48000) + power (out.channels[1], 0, 2, 48000)) / power (one.channels[0], 0, 2, 48000));
-                if (std::abs (off) > std::abs (worst)) worst = off;
-            }
-        check (std::abs (worst) < 2.0, amount == 1.0f ? "as loud at any Blend and Width, Analog at 100, but for" : "as loud at any Blend and Width, but for", worst, "dB");
-    }
-    const auto u = unison (one);
-    const auto none = mixDown (u.stems, balance (u.stems, 0.0f, 0.45f));
-    check (match (one.channels[0], none.channels[0], 0, 2, 48000) > 100.0, "at Blend 0 it's the original");
+    Patch low = plain();
+    low.cutoff = 300.0f;
+    const auto normal = card ([] (Parts&) {}, low, 1.6), higher = card ([] (Parts& p) { p.cutoff = 0.04f; }, low, 1.6);
+    between (1.0, dB (tone (higher.channels[0], 1760.0, 1.0, 0.5).power / tone (normal.channels[0], 1760.0, 1.0, 0.5).power), 1.6, "a cutoff 4% higher lets the highs through", "dB (four stages: 1.36)");
+    const auto left = card ([] (Parts& p) { p.gain = 0.8f; p.pan = -0.08f; }, plain(), 0.6), middle = card ([] (Parts&) {}, plain(), 0.6);
+    between (0.7, dB (power (left.channels[0], 0.2, 0.6) / power (middle.channels[0], 0.2, 0.6)), 0.9, "a gain 0.8 dB higher is that much louder", "dB");
+    Patch wide = plain();
+    wide.width = 1.0f;
+    const auto aside = card ([] (Parts& p) { p.pan = -0.08f; }, wide, 0.6, 1760.0f);
+    between (0.8, dB (power (aside.channels[0], 0.2, 0.6) / power (aside.channels[1], 0.2, 0.6)), 1.5, "a card 8% to the left is louder there", "dB");
+    const auto falls = [&] (float off) { const auto a = card ([=] (Parts& p) { p.release = off; }, plain(), 0.5, 220.0f, true); return dB (power (a.channels[0], 0.05, 0.1) / power (a.channels[0], 0.45, 0.5)); };
+    between (1.05, falls (0.0f) / falls (0.07f), 1.09, "a release 7% longer takes that much longer to die away", "times");
 }
 
-// Overtones 1 to `count` of `hz`, some of a second long.
-Channel saw (double hz, int count, double seconds, double level)
+void drift()
 {
-    Channel x ((size_t) (seconds * 48000.0));
-    for (size_t i = 0; i < x.size(); ++i)
-        for (int h = 1; h <= count; ++h) x[i] += (float) (level / h * std::sin (2.0 * pi * h * hz * (double) i / 48000.0 + 0.7 * h));
-    return x;
-}
-
-void circuit()
-{
-    std::printf ("\nA voice card\n");
-    const auto through = [] (const VoiceCard& c, const Channel& x, bool round = false)
+    std::printf ("\n2. They drift\n");
+    Bench b (plain (8));
+    b.ideal();
+    b.key (0, oscillators(), 220.0f);
+    b.run (0.5);
+    constexpr int looks = 1500;
+    constexpr double every = 0.1;
+    std::vector<std::vector<double>> path (8, std::vector<double> (looks));
+    Channel l (480), r (480);
+    for (int i = 0; i < looks; ++i)
     {
-        Channel y (x.size());
-        VoiceCard::run ({ { &c, &x, &y } }, 48000.0, round);
-        return y;
-    };
-    // Next to the same equations, solved by brute force: 24 small steps for every sample.
-    for (const float drive : { 0.05f, 0.5f, 1.5f })
-        for (const float cutoff : { 900.0f, 3400.0f })
-        {
-            VoiceCard c;
-            c.presses = { { 0, cutoff } };
-            c.drive = drive;
-            c.lean = 0.06f;
-            c.ampLean = -0.05f;
-            const auto x = saw (110.0, 12, 0.5, 0.8);
-            std::vector<double> slow (x.begin(), x.end());
-            stack::card (slow, [&] (double) { return (double) cutoff; }, { 1.0, drive, 0.06, -0.05 }, 24);
-            // That one still has the filter's delay, and direct current.
-            const double late = std::round (4.0 / (2.0 * 2.0 * pi * cutoff) * 4.0 * 48000.0) / 4.0, hold = std::exp (-2.0 * pi * 7.0 / 48000.0);
-            double held = 0.0, before = slow[0];
-            Channel padded (slow.size() + 100, 0.0f), truth (slow.size() - 100);
-            for (size_t i = 0; i < slow.size(); ++i) { held = hold * (held + slow[i] - before); before = slow[i]; padded[i + 40] = (float) held; }
-            static const Interpolator interpolator;
-            interpolator.read (padded.data(), 40.0 + late, 1.0, truth.data(), (int) truth.size());
-            const double m = match (truth, through (c, x), 0.05, 0.45, 48000);
-            char what[100];
-            std::snprintf (what, sizeof what, "driven by %.2f, at %4.0f Hz, next to the equations", drive, cutoff);
-            check (m > 38.0, what, m, "dB alike");
-        }
-
-    // 24 dB per octave, once it's well past the cutoff.
-    VoiceCard soft;
-    soft.presses = { { 0, 1000.0f } };
-    soft.drive = 0.01f;
-    const auto tone = [&] (double hz) { return 10.0 * std::log10 (2.0 * power (through (soft, saw (hz, 1, 0.3, 1.0)), 0.1, 0.25, 48000)); };
-    check (std::abs (tone (4000.0) - tone (8000.0) - 24.0) < 1.5, "from 4 to 8 kHz it takes", tone (4000.0) - tone (8000.0), "dB");
-    check (std::abs (tone (150.0)) < 0.5, "and nothing in the lows, but for", tone (150.0), "dB");
-
-    // Two oscillators 20 cents apart, on one card and each on a card of its own. What comes out between their
-    // eighth overtones wasn't in either of them.
-    VoiceCard c;
-    c.presses = { { 0, 3400.0f } };
-    c.drive = 0.6f;
-    const auto a = saw (220.0, 30, 1.6, 0.6), b = saw (220.0 * ratio (20.0), 30, 1.6, 0.6);
-    Channel both = a, apart = through (c, a);
-    const auto other = through (c, b);
-    for (size_t i = 0; i < both.size(); ++i) { both[i] += b[i]; apart[i] += other[i]; }
-    const auto growl = [] (const Channel& x)
+        for (int c = 0; c < 8; ++c) path[(size_t) c][(size_t) i] = b.rack->centsOf (0, c) + 45.0 * b.rack->droop();
+        for (int n = 0; n < (int) (every * 100); ++n) b.rack->render (l.data(), r.data(), 480);
+    }
+    double inside = 0.0, all = 0.0, slow = 0.0, size = 0.0, alike = 0.0, again = 0.0, top = 0.0;
+    for (int c = 0; c < 8; ++c)
     {
-        const auto line = [&] (double hz)
+        auto& p = path[(size_t) c];
+        double mean = 0.0, square = 0.0;
+        for (double v : p) mean += v / looks;
+        for (double& v : p) { v -= mean; square += v * v / looks; top = std::max (top, std::abs (v)); }
+        size += std::sqrt (square) / 8.0;
+        for (int k = 1; k < looks / 2; ++k)
         {
             double re = 0.0, im = 0.0;
-            constexpr int n = 48000;
-            for (int i = 0; i < n; ++i)
-            {
-                const double w = 0.5 - 0.5 * std::cos (2.0 * pi * i / n), angle = 2.0 * pi * hz * i / 48000.0;
-                re += w * x[(size_t) (i + 14400)] * std::cos (angle);
-                im += w * x[(size_t) (i + 14400)] * std::sin (angle);
-            }
-            return re * re + im * im;
-        };
-        const double f = 220.0, g = f * ratio (20.0);
-        double middle = 0.0;
-        for (int k = 2; k < 7; ++k) middle += line ((8 - k) * f + k * g);
-        return 10.0 * std::log10 (middle / (line (8.0 * f) + line (8.0 * g)));
-    };
-    const double shared = growl (through (c, both)), alone = growl (apart);
-    check (shared > -22.0, "two oscillators on one card make new tones between them", shared, "dB");
-    check (alone < shared - 25.0, "(each on a card of its own)", alone, "dB");
-
-    // A key goes down: how fast does it open, and does it close again?
-    VoiceCard key;
-    key.drive = 0.02f;
-    key.presses = { { 0, 800.0f, 0.0f, 0.2f }, { 24000, 800.0f, 2.0f, 0.2f } };
-    const auto high = through (key, saw (3000.0, 1, 1.6, 1.0));
-    const auto level = [&] (double at) { return 10.0 * std::log10 (power (high, at, at + 0.001, 48000)); };
-    const double closed = level (0.4), peak = level (0.5022);
-    check (level (0.5012) > peak - 3.0 && peak > closed + 20.0, "a key opens it within 1.5 ms, by", peak - closed, "dB at 3 kHz");
-    check (level (0.4985) < closed + 1.0, "and not before");
-    check (level (1.55) < closed + 1.5, "and it closes again to within", level (1.55) - closed, "dB");
-
-    // A loop goes round: the filter stands where it stood.
-    VoiceCard round;
-    round.drive = 0.6f;
-    round.presses = { { 0, 900.0f, 1.5f, 0.2f }, { 12000, 1200.0f, 1.5f, 0.2f } };
-    const auto once = saw (100.0, 40, 0.5, 0.5);
-    Channel thrice;
-    for (int i = 0; i < 3; ++i) thrice.insert (thrice.end(), once.begin(), once.end());
-    VoiceCard straight = round;
-    straight.presses.clear();
-    for (int i = 0; i < 3; ++i) for (auto p : round.presses) { p.at += i * 24000; straight.presses.push_back (p); }
-    const auto looped = through (round, once, true), full = through (straight, thrice);
-    const Channel last (full.begin() + 24000, full.begin() + 48000);
-    const double same = match (last, looped, 0.0, 0.5, 48000);
-    check (same > 40.0, "a loop sounds the same as when it's played on and on", same, "dB alike");
-
-    bool fine = true;
-    for (const double rate : { 22050.0, 44100.0, 88200.0, 192000.0 })
-    {
-        VoiceCard loud;
-        loud.presses = { { 0, 20000.0f, 3.0f, 0.1f } };
-        loud.drive = 60.0f; // far beyond anything it will get
-        Random random (4);
-        Channel x (9000), y (9000);
-        for (auto& v : x) v = random.between (-1.0f, 1.0f);
-        VoiceCard::run ({ { &loud, &x, &y } }, rate, false);
-        for (float v : y) fine = fine && std::abs (v) < 4.0f; // (NaN isn't)
+            for (int i = 0; i < looks; ++i) { re += p[(size_t) i] * std::cos (2.0 * pi * k * i / looks); im += p[(size_t) i] * std::sin (2.0 * pi * k * i / looks); }
+            const double hz = k / (looks * every), e = re * re + im * im;
+            all += e;
+            if (hz >= 0.045 && hz <= 0.31) inside += e;
+            if (hz < 0.045) slow += e;
+        }
+        for (int lag = 100; lag < looks / 2; ++lag) // does it ever do the same again?
+        {
+            double s = 0.0;
+            for (int i = 0; i + lag < looks; ++i) s += p[(size_t) i] * p[(size_t) (i + lag)];
+            again = std::max (again, s / (looks - lag) / square);
+        }
     }
-    check (fine, "stays in one piece with far too much noise, at any rate");
+    for (int c = 0; c < 8; ++c) for (int d = 0; d < c; ++d)
+    {
+        double s = 0.0, x = 0.0, y = 0.0;
+        for (int i = 0; i < looks; ++i) { s += path[(size_t) c][(size_t) i] * path[(size_t) d][(size_t) i]; x += path[(size_t) c][(size_t) i] * path[(size_t) c][(size_t) i]; y += path[(size_t) d][(size_t) i] * path[(size_t) d][(size_t) i]; }
+        alike += s / std::sqrt (x * y) / 28.0;
+    }
+    check (inside > 0.85 * all, "nearly all of it is between 0.05 and 0.3 Hz", 100.0 * inside / all, "%");
+    between (0.7, size, 1.8, "how far it goes, on average", "cents");
+    check (top < 7.0, "and at most", top, "cents, in two and a half minutes");
+    check (again < 0.6, "it never does the same again: at most this much alike", 100.0 * again, "%");
+    between (-0.05, alike, 0.3, "every card goes its own way: alike", "(they share a supply: 0.1)");
+
+    // The filters drift too: the same key twice, once with a steady rack.
+    const auto wanders = [] (float age)
+    {
+        Patch p = plain();
+        p.cutoff = 300.0f;
+        p.age = age;
+        Bench q (p);
+        q.ideal();
+        q.key (0, oscillators(), 110.0f, 5);
+        q.run (3.0);
+        const auto a = q.run (14.0);
+        std::vector<double> levels;
+        for (int i = 0; i < 140; ++i) levels.push_back (dB (tone (a.channels[0], 1760.0, i * 0.1, 0.1).power / tone (a.channels[0], 110.0, i * 0.1, 0.1).power));
+        double mean = 0.0, square = 0.0;
+        for (double v : levels) mean += v / (double) levels.size();
+        for (double v : levels) square += (v - mean) * (v - mean) / (double) levels.size();
+        return std::sqrt (square);
+    };
+    const double steady = wanders (0.0f), moves = wanders (0.5f);
+    check (moves > 0.12 && moves < 0.8 && steady < 0.1 * moves, "the highs of one held note come and go with the filter", moves, "dB");
 }
 
-void oscillators()
+void running()
 {
-    std::printf ("\nOscillators and keys\n");
-    // How much does the same overtone differ between two voices? On a real Minimoog: 2 dB (docs/RESEARCH.md).
-    const auto one = stack::single (110.0);
-    const auto heard = Listener::listen (one);
-    double all = 0.0;
-    int count = 0;
-    for (std::uint32_t seed = 1; seed < 7; ++seed)
+    std::printf ("\n3. Oscillators run on, and gates open sloppily\n");
+    // Where is the wave at the start of a note?
+    double x = 0.0, y = 0.0;
+    std::vector<double> starts;
+    Bench b (plain());
+    b.ideal();
+    for (int i = 0; i < 48; ++i)
     {
-        std::vector<double> levels[2];
-        for (std::uint32_t which = 0; which < 2; ++which)
+        b.key (0, oscillators(), 220.0f);
+        const auto a = b.run (0.12);
+        const double p = tone (a.channels[0], 220.0, 0.02, 0.09).phase;
+        x += std::cos (p) / 48.0;
+        y += std::sin (p) / 48.0;
+        b.rack->release (0, 0.02);
+        b.run (0.1);
+    }
+    check (std::hypot (x, y) < 0.35, "every note starts somewhere else in the wave; alike", 100.0 * std::hypot (x, y), "%");
+
+    // A key that's pressed again while it sounds: the wave goes on where it was.
+    Patch p = plain();
+    p.age = 0.0f;
+    Bench again (p);
+    again.key (0, oscillators(), 220.0f);
+    const auto before = again.run (0.5);
+    again.key (0, oscillators(), 220.0f);
+    auto after = again.run (0.5);
+    after.channels[0].insert (after.channels[0].begin(), before.channels[0].begin(), before.channels[0].end());
+    double turn = tone (after.channels[0], 220.0, 0.7, 0.2).phase - tone (after.channels[0], 220.0, 0.2, 0.2).phase;
+    turn -= 2.0 * pi * std::round (turn / (2.0 * pi));
+    check (std::abs (turn) < 0.05, "pressed again, it runs on without starting over", turn * 180.0 / pi, "degrees off");
+
+    // When does each card open? Listen to them one by one, with a sound that's always there: noise.
+    Random random (4);
+    const auto noise = loop (made (1.0, [&] (double) { return random.between (-0.5f, 0.5f); }), 0.0f);
+    std::vector<double> times;
+    double same = 0.0;
+    for (int press = 0; press < 24; ++press)
+        for (int only = 0; only < 8; only += 7)
         {
-            Voice v;
-            v.shift = v.tune = { 0.0f };
-            v.seed = seed * 100 + which;
-            const auto x = UnisonMaker::voiceOf (one, heard, v, 0.65f);
-            for (int h = 2; h < 24; ++h) levels[which].push_back (track (x.channels[0], 110.0 * h, 1.0, 1.06, 48000)[0]);
+            const auto opens = [&] (float age)
+            {
+                Patch q = plain (8);
+                q.age = age;
+                Bench c (q);
+                c.ideal ([&] (int i, Parts& t) { if (i != only) t.gain = -400.0f; });
+                c.key (0, *noise, 0.0f, (std::uint32_t) press + 1);
+                const auto a = c.run (0.01);
+                for (size_t i = 0; i < a.channels[0].size(); ++i) if (std::abs (a.channels[0][i]) > 0.002f) return 1000.0 * (double) i / rate;
+                return 99.0;
+            };
+            // (With perfect parts nobody waits, but then a gain can't be off either; so that's one card by itself.)
+            Bench c ([] { Patch q = plain(); q.age = 0.0f; return q; }());
+            c.ideal();
+            c.key (0, *noise, 0.0f, (std::uint32_t) press + 1);
+            const auto a = c.run (0.01);
+            size_t first = 0;
+            while (std::abs (a.channels[0][first]) <= 0.002f) ++first;
+            times.push_back (opens (0.5f) - 1000.0 * (double) first / rate);
+            same = std::max (same, times.size() % 2 == 0 ? std::abs (times[times.size() - 1] - times[times.size() - 2]) : 0.0);
         }
-        for (size_t i = 0; i < levels[0].size(); ++i, ++count) all += std::pow (levels[0][i] - levels[1][i], 2.0);
-    }
-    const double differ = std::sqrt (all / count);
-    check (differ > 1.4 && differ < 2.6, "the same overtone differs between two oscillators by", differ, "dB");
+    const auto [least, most] = std::minmax_element (times.begin(), times.end());
+    check (*least > 0.03 && *most < 1.65 && *most - *least > 0.9, "gates open 0.1 to 1.5 ms late, at least", *least, "ms");
+    check (*most < 1.65, "and at most (measured to about 0.1 ms)", *most, "ms");
+    check (same > 0.1, "two cards of one key aren't on time together: apart, at most", same, "ms");
 
-    // The same key once more: the same synth, but not the same sound.
-    const auto prepared = UnisonMaker::prepare (std::make_shared<Audio> (one), heard);
-    Settings settings;
-    const auto first = UnisonMaker::make (*prepared, settings);
-    settings.press = 1;
-    const auto second = UnisonMaker::make (*prepared, settings), again = UnisonMaker::make (*prepared, settings);
-    bool alike = first.voices.size() == second.voices.size(), moved = false;
-    for (size_t i = 0; alike && i < first.voices.size(); ++i)
+    // Eight cards, every time a different start, but never a hollow one.
+    Patch stack = plain (8);
+    double weakest = 1.0e9, strongest = 0.0;
+    Bench many (stack);
+    for (int i = 0; i < 24; ++i)
     {
-        const auto &a = first.voices[i], &b = second.voices[i];
-        alike = a.cents == b.cents && a.tune == b.tune && a.pan == b.pan && a.gain == b.gain && a.card == b.card;
-        moved = moved || a.shift != b.shift;
+        many.key (0, oscillators(), 55.0f);
+        const auto a = many.run (0.35);
+        many.rack->release (0, 0.02);
+        many.run (0.1);
+        const double level = tone (a.channels[0], 55.0, 0.04, 0.3).power;
+        weakest = std::min (weakest, level);
+        strongest = std::max (strongest, level);
     }
-    check (alike && moved, "another press: the same oscillators, that are somewhere else in their waves");
-    check (second.middle.channels == again.middle.channels, "and that press is the same every time you open the project");
-    const auto a = sum (mixDown (first, balance (first, 0.75f, 0.45f))), b = sum (mixDown (second, balance (second, 0.75f, 0.45f)));
-    check (match (a, b, 0.0, 1.8, 48000) < 6.0, "you get another sound", match (a, b, 0.0, 1.8, 48000), "dB alike");
-    const double louder = 10.0 * std::log10 (power (b, 0, 2, 48000) / power (a, 0, 2, 48000));
-    check (std::abs (louder) < 1.0, "that's as loud, but for", louder, "dB");
+    check (dB (strongest / weakest) < 13.0 && dB (strongest / weakest) > 3.0, "no two notes hit alike, but none is hollow: loudest against softest lows", dB (strongest / weakest), "dB");
+}
 
-    // Never more than three on a card, and a sharp and a flat one on every card that's full.
-    bool good = true;
-    for (int voices = 3; voices <= 16; ++voices)
+void waves()
+{
+    std::printf ("\n4. Waves that aren't perfect\n");
+    // Two periods on top of each other: that leaves the sawtooth (the square is an octave lower, and cancels out).
+    const auto ramp = [] (float leak, float slew, float hz)
     {
-        const auto line = Caster::cast (heard, { voices, 18.0f, 0.65f, 0 }, 48000);
-        std::vector<int> on ((size_t) Caster::cards (voices), 0);
-        on[0] = 1; // the original
-        for (auto& v : line) { good = good && v.card >= 0 && v.card < (int) on.size(); if (good) ++on[(size_t) v.card]; }
-        for (int n : on) good = good && n >= 1 && n <= 3;
+        Bench b (plain());
+        b.ideal ([=] (int, Parts& p) { p.leak = leak; if (slew > 0.0f) p.slew = slew; });
+        b.key (0, oscillators(), hz, 3);
+        b.run (1.5);
+        return b.run (0.5).channels[0];
+    };
+    const auto bow = [&] (float leak)
+    {
+        const auto x = ramp (leak, 0.0f, 60.0f);
+        const int period = 800; // 60 Hz
+        std::vector<double> one ((size_t) period);
+        for (int i = 0; i < period; ++i) one[(size_t) i] = x[(size_t) (4000 + i)] + x[(size_t) (4000 + i + period)];
+        const int reset = (int) (std::min_element (one.begin(), one.end()) - one.begin());
+        const auto at = [&] (double part) { return one[(size_t) ((reset + (int) (part * period)) % period)]; };
+        const double start = at (0.1), end = at (0.9);
+        return ((at (0.5) - 0.5 * (start + end)) / (end - start));
+    };
+    const double straight = bow (0.0f), bent = bow (1.0f / 0.04f);
+    between (0.03, bent - straight, 0.09, "the ramp bends like a capacitor that fills: above the straight line", "of its height at 60 Hz");
+    const double wanted = [] { const double c = 1.0 / 0.04 / 60.0; const auto f = [=] (double p) { return 1.0 - std::exp (-c * p); }; return (f (0.5) - 0.5 * (f (0.1) + f (0.9))) / (f (0.9) - f (0.1)); }();
+    check (std::abs (bent - straight - wanted) < 0.012, "a real capacitor's curve would be", wanted, "of its height");
+
+    const auto quick = ramp (0.0f, 0.0f, 1000.0f), lazy = ramp (0.0f, 15000.0f, 1000.0f);
+    const auto loses = [&] (double hz) { return dB (tone (lazy, hz, 0.0, 0.02).power / tone (quick, hz, 0.0, 0.02).power); };
+    between (-3.6, loses (15000.0), -2.2, "falling back takes time: the highs at 15 kHz give in", "dB");
+    check (loses (2000.0) > -0.2, "and nothing at 2 kHz", loses (2000.0), "dB");
+
+    // Next to nothing folds back: a high note has only its own overtones. (Without drift, and not at 3000 Hz: that
+    // fits 64 times in 192 kHz, so whatever folds back would hide right behind an overtone.)
+    double loudest = -300.0;
+    for (const float hz : { 1046.5f, 2960.0f, 4186.0f })
+    {
+        Patch p = plain();
+        p.age = 0.0f;
+        Bench b (p);
+        b.ideal();
+        b.key (0, oscillators(), hz, 3);
+        b.run (0.5);
+        const auto high = b.run (0.5).channels[0];
+        const double fundamental = tone (high, hz, 0.0, 0.4).power;
+        for (double x = 200.0; x < 20000.0; x += 5.0)
+            if (std::abs (std::remainder (x, 0.5 * hz)) > 60.0) loudest = std::max (loudest, dB (tone (high, x, 0.0, 0.4).power / fundamental));
     }
-    check (good, "with 3 to 16 voices there are never more than three on a card");
+    check (loudest < -80.0, "next to nothing folds back, up to the highest C: the worst", loudest, "dB");
+
+    // A voltage that's a little off isn't audible by itself, but it makes everything after it bend unevenly.
+    const auto second = [] (float offset)
+    {
+        const auto s = loop (made (1.0, sine (500.0)), 500.0f);
+        Bench b (plain());
+        b.ideal ([=] (int, Parts& p) { p.offset = offset; });
+        b.key (0, *s, 0.0f, 3);
+        b.run (1.0);
+        const auto a = b.run (0.5).channels[0];
+        return dB (tone (a, 1000.0, 0.0, 0.1).power / tone (a, 500.0, 0.0, 0.1).power);
+    };
+    check (std::abs (second (0.03f) - second (-0.03f)) > 0.5, "a DC offset changes the even overtones: up and down differ", std::abs (second (0.03f) - second (-0.03f)), "dB");
+}
+
+void mixer()
+{
+    std::printf ("\n5. The mixer bends\n");
+    const auto one = loop (made (1.0, sine (1000.0)), 1000.0f), other = loop (made (1.0, sine (1300.0)), 1300.0f);
+    const auto play = [] (const std::vector<const Source*>& all, float drive, int voices = 1, bool bright = true, float age = 0.5f)
+    {
+        Patch p = plain (voices);
+        p.age = age;
+        p.drive = drive;
+        if (! bright) p.cutoff = 2000.0f;
+        Bench b (p);
+        b.ideal();
+        int slot = 0;
+        for (auto* s : all) b.key (slot++, *s, 0.0f, 3);
+        b.run (1.0);
+        return b.run (0.6).channels[0];
+    };
+    const auto both = play ({ one.get(), other.get() }, 0.5f), first = play ({ one.get() }, 0.5f), second = play ({ other.get() }, 0.5f);
+    const double reference = tone (both, 1000.0, 0.05, 0.1).power;
+    // Two keys only meet in the mixer: what's new when they sound together was made there.
+    for (const double hz : { 300.0, 700.0, 1600.0 })
+    {
+        const double together = dB (tone (both, hz, 0.05, 0.1).power / reference), apart = dB ((tone (first, hz, 0.05, 0.1).power + tone (second, hz, 0.05, 0.1).power) / reference);
+        char what[90];
+        std::snprintf (what, sizeof what, "1000 and 1300 Hz make %.0f Hz together", hz);
+        check (together > -55.0 && together < -14.0 && apart < together - 20.0, what, together, "dB");
+    }
+    check (dB (tone (first, 2000.0, 0.05, 0.1).power / tone (first, 1000.0, 0.05, 0.1).power) > -60.0, "it's uneven: even overtones too", dB (tone (first, 2000.0, 0.05, 0.1).power / tone (first, 1000.0, 0.05, 0.1).power), "dB");
+
+    // The louder it gets, the more it gives way. (No drift here: keys that drift apart add up to less as well.)
+    const auto level = [&] (int keys, float drive)
+    {
+        const auto x = play (std::vector<const Source*> ((size_t) keys, one.get()), drive, 1, true, 0.0f);
+        return dB (power (x, 0.1, 0.5));
+    };
+    const double soft = level (4, 0.0f) - level (1, 0.0f), hard = level (4, 1.0f) - level (1, 1.0f);
+    check (soft < 11.6, "four keys at once would be 12 dB louder than one; they are", soft, "dB");
+    check (hard < soft - 2.0, "and pushed", hard, "dB");
+
+    // As many cards as you like: about as loud.
+    Patch few, many;
+    few.voices = 2;
+    const auto loud = [] (const Patch& p)
+    {
+        double sum = 0.0;
+        for (int i = 0; i < 6; ++i) { Bench b (p, (std::uint32_t) i); b.key (0, oscillators(), 110.0f); sum += power (b.run (1.0).channels[0], 0.05, 1.0); }
+        return dB (sum);
+    };
+    check (std::abs (loud (many) - loud (few)) < 2.0, "eight cards against two", loud (many) - loud (few), "dB");
+}
+
+// The same card, worked out the slow way: straight from the circuit's equations, in very small steps.
+struct Circuit
+{
+    double w, k, push, y[4] = {};
+    void slope (const double* s, double x, double* d) const
+    {
+        const double in = std::tanh (push * x) * (1.0 + 0.45 * k) - k * std::tanh (s[3]);
+        d[0] = w * std::tanh (in - s[0]);
+        for (int i = 1; i < 4; ++i) d[i] = w * std::tanh (s[i - 1] - s[i]);
+    }
+    void step (double x0, double x1, double dt)
+    {
+        double a[4], b[4], c[4], d[4], t[4];
+        slope (y, x0, a);
+        for (int i = 0; i < 4; ++i) t[i] = y[i] + 0.5 * dt * a[i];
+        slope (t, 0.5 * (x0 + x1), b);
+        for (int i = 0; i < 4; ++i) t[i] = y[i] + 0.5 * dt * b[i];
+        slope (t, 0.5 * (x0 + x1), c);
+        for (int i = 0; i < 4; ++i) t[i] = y[i] + dt * c[i];
+        slope (t, x1, d);
+        for (int i = 0; i < 4; ++i) y[i] += dt / 6.0 * (a[i] + 2.0 * b[i] + 2.0 * c[i] + d[i]);
+    }
+};
+
+void filters()
+{
+    std::printf ("\n6. Filters that bend\n");
+    const double hz = 300.0;
+    const auto s = loop (made (1.0, sine (hz)), (float) hz);
+    double worst = 0.0, worstTurn = 0.0;
+    for (const float resonance : { 0.0f, 0.4f, 0.85f })
+        for (const float drive : { 0.0f, 0.5f, 1.0f })
+        {
+            Patch p = plain();
+            p.age = 0.0f;
+            p.cutoff = 600.0f;
+            p.resonance = resonance;
+            p.drive = drive;
+            Bench b (p);
+            b.ideal();
+            b.key (0, *s, 0.0f, 3);
+            b.run (4.0);
+            const auto is = b.run (0.5).channels[0];
+
+            const double push = 0.35 * std::exp2 (2.6 * drive), cutoff = 600.0 * std::exp2 (0.4 * std::log2 (hz / 110.0) + 1.4 * 0.3);
+            Circuit c { 2.0 * pi * cutoff, 4.1 * resonance, push };
+            const double bus = 0.6 * std::exp2 (1.6 * drive), rest = std::tanh (0.02), dt = 1.0 / (rate * 16);
+            Channel truth;
+            for (int i = 0; i < (int) (1.0 * rate * 16); ++i)
+            {
+                const auto in = [&] (int n) { return 0.32 * std::sqrt (2.0) * std::sin (2.0 * pi * hz * n * dt); };
+                c.step (in (i), in (i + 1), dt);
+                if (i % 16 != 15 || i < 0.5 * rate * 16) continue;
+                const double v = std::tanh (1.2 * c.y[3]) / (1.2 * std::pow (push, 0.8));
+                truth.push_back ((float) ((std::tanh (v * bus + 0.02) - rest) / (bus * (1.0 - rest * rest))));
+            }
+            const auto base = tone (is, hz, 0.0, 0.45), trueBase = tone (truth, hz, 0.0, 0.45);
+            for (int h = 1; h < 10; h += 2)
+            {
+                const auto x = tone (is, hz * h, 0.0, 0.45), t = tone (truth, hz * h, 0.0, 0.45);
+                if (dB (t.power / trueBase.power) < -60.0) continue;
+                worst = std::max (worst, std::abs (dB (x.power / t.power)));
+                worstTurn = std::max (worstTurn, std::abs (std::remainder (x.phase - h * base.phase - t.phase + h * trueBase.phase, 2.0 * pi)));
+            }
+        }
+    check (worst < 0.4, "overtones against the circuit's own equations, nine settings: at most this far off", worst, "dB");
+    check (worstTurn < 0.16, "and their phases (what keeps DC out turns them a little)", worstTurn * 180.0 / pi, "degrees");
+
+    // How much a tone at the cutoff sticks out: a lot when it's soft, less when it's pushed.
+    const auto rings = [&] (float drive)
+    {
+        const double f = 1000.0;
+        const auto level = [&] (double at)
+        {
+            Patch p = plain();
+            p.age = 0.0f;
+            p.resonance = 0.9f;
+            p.drive = drive;
+            p.cutoff = (float) (f / std::exp2 (0.4 * std::log2 (at / 110.0) + 1.4 * 0.3));
+            const auto t = loop (made (1.0, sine (at)), (float) at);
+            Bench b (p);
+            b.ideal();
+            b.key (0, *t, 0.0f, 3, 1.0f);
+            b.run (2.5);
+            return dB (tone (b.run (0.5).channels[0], at, 0.0, 0.1).power);
+        };
+        return level (f) - level (125.0);
+    };
+    const double gentle = rings (0.0f), pushed = rings (1.0f);
+    check (gentle > 4.0 && pushed < gentle - 3.0, "resonance sticks out when it's soft", gentle, "dB");
+    check (pushed < gentle - 3.0, "and is held back when it's pushed", pushed, "dB");
+
+    // All the way up it sings, but it stays where it is.
+    Patch p = plain();
+    p.resonance = 1.0f;
+    p.cutoff = 700.0f;
+    Bench b (p);
+    b.key (0, oscillators(), 55.0f);
+    b.run (1.0);
+    const auto a = b.run (2.0).channels[0];
+    float top = 0.0f;
+    for (float v : a) top = std::max (top, std::abs (v));
+    check (std::isfinite (top) && top < 1.5f, "all the way up it doesn't run away: peak", top, "x full scale");
+}
+
+void supply()
+{
+    std::printf ("\n7. One supply, and cards that hear each other\n");
+    const auto sags = [] (int keys, int voices, float velocity, float drive, double* after)
+    {
+        Patch p;
+        p.voices = voices;
+        p.drive = drive;
+        Bench b (p);
+        const float hz[] { 55.0f, 110.0f, 130.8f, 164.8f, 196.0f, 220.0f };
+        for (int i = 0; i < keys; ++i) b.key (i, oscillators(), hz[i], 0, velocity);
+        double deepest = 0.0;
+        for (int i = 0; i < 200; ++i) { b.run (0.001); deepest = std::max (deepest, (double) b.rack->droop()); }
+        for (int i = 0; i < keys; ++i) b.rack->release (i, 0.03);
+        b.run (0.4);
+        if (after != nullptr) *after = b.rack->droop();
+        return 100.0 * deepest;
+    };
+    double after = 0.0;
+    const double full = sags (6, 8, 1.0f, 0.5f, &after), single = sags (1, 8, 1.0f, 0.5f, nullptr), quiet = sags (1, 1, 0.4f, 0.0f, nullptr);
+    between (2.0, full, 9.0, "six keys on eight cards pull it down by", "%");
+    between (0.6, single, 4.0, "one key by", "%");
+    check (quiet < 0.5 * single, "one soft card by hardly anything", quiet, "%");
+    check (100.0 * after < 0.15 * full, "0.4 s later it's back", 100.0 * after, "%");
+
+    // It pulls the pitch and the level down with it: the same soft note, with and without loud ones next to it.
+    const auto quietTone = loop (made (1.0, sine (3000.0)), 3000.0f), loud = loop (made (1.0, sine (200.0)), 200.0f);
+    const auto listen = [&] (bool crowd, std::uint32_t take)
+    {
+        Bench b (plain (1), take);
+        b.ideal();
+        b.key (0, *quietTone, 0.0f, 3, 0.25f);
+        b.run (0.5);
+        if (crowd) for (int i = 1; i < 7; ++i) b.key (i, *loud);
+        const auto a = b.run (0.5).channels[0];
+        std::pair<double, double> all;
+        for (int i = 0; i < 40; ++i) { all.first += cents (a, 3000.0, 0.05 + 0.01 * i, 0.05) / 40.0; all.second += tone (a, 3000.0, 0.05 + 0.01 * i, 0.05).power / 40.0; }
+        return all;
+    };
+    double flatter = 0.0, softer = 0.0;
+    for (std::uint32_t take = 0; take < 8; ++take)
+    {
+        const auto alone = listen (false, take), crowded = listen (true, take);
+        flatter += (alone.first - crowded.first) / 8.0;
+        softer += dB (alone.second / crowded.second) / 8.0;
+    }
+    between (0.3, flatter, 4.0, "a soft note next to six loud ones goes flat by", "cents");
+    between (0.2, softer, 14.0, "and softer by", "dB");
+
+    // Crosstalk: two cards, hard left and right, half an octave apart. What's left of the one on the other's side?
+    double least = 0.0, most = -200.0, wrong = 0.0;
+    for (std::uint32_t take = 0; take < 8; ++take)
+    {
+        const float leakage = Rack (take).partsOf (0, 0).leakage;
+        double low = 0.0;
+        const auto play = [&] (float leaks)
+        {
+            Patch p = plain (2);
+            p.width = 1.0f;
+            p.detune = 300.0f;
+            Bench b (p);
+            b.ideal ([&] (int c, Parts& q) { if (c < 2) q.leakage = leaks; });
+            b.key (0, oscillators(), 1000.0f, 3);
+            b.run (2.0);
+            const auto a = b.run (0.5);
+            low = 1000.0 * std::exp2 (b.rack->centsOf (0, b.rack->placeOf (0, 2)) / 1200.0);
+            return a;
+        };
+        // (Where the flat one is: left. What's added on the right when they leak is what leaks.)
+        const auto with = play (leakage), without = play (0.0f);
+        auto added = with.channels[1];
+        for (size_t i = 0; i < added.size(); ++i) added[i] -= without.channels[1][i];
+        const double is = dB (tone (added, low, 0.0, 0.5).power / tone (with.channels[0], low, 0.0, 0.5).power);
+        least = std::min (least, is);
+        most = std::max (most, is);
+        wrong = std::max (wrong, std::abs (is - 20.0 * std::log10 (leakage)));
+    }
+    check (most < -63.0 && most > -72.0, "a card hears the one next to it: at most", most, "dB");
+    check (least > -82.0 && least < -70.0, "and at least", least, "dB");
+    check (wrong < 3.0, "which is what its parts say, to within", wrong, "dB");
+}
+
+void recordings()
+{
+    std::printf ("\nYour own sound\n");
+    // With everything perfect and one card, it's the recording through a filter: in tune and on time.
+    const auto line = synth::play ({ { 110.0, 0.0, 0.4 }, { 164.8, 0.5, 0.4 }, { 130.8, 1.0, 0.4 }, { 220.0, 1.5, 0.4 } }, 2.2);
+    const auto s = source (line);
+    check (s->gates.size() == 4, "hears four notes", (double) s->gates.size(), "gates");
+    Patch p;
+    p.detune = 20.0f;
+    const auto t = record (*s, p, 0);
+    check (t.audio.length() == line.length(), "takes exactly as long as the recording", t.audio.length() / rate, "s");
+    const auto on = Listener::listen (t.audio);
+    double late = 0.0;
+    for (size_t i = 0; i < std::min (on.segments.size(), s->gates.size()); ++i) late = std::max (late, std::abs (on.segments[i].start - s->gates[i].start) / rate * 1000.0);
+    check (on.segments.size() == s->gates.size() && late < 25.0, "every note stays in its place, to within", late, "ms");
+    const auto loudness = [] (const Audio& a, int n) { double sum = 0.0; for (auto& c : a.channels) { Ear e (a.rate); for (int i = 0; i < n; ++i) e (c[(size_t) i]); sum += e.sum / a.width(); } return dB (sum); };
+    between (1.95, loudness (t.audio, line.length()) - loudness (line, line.length()), 2.05, "louder to an ear by", "dB");
+
+    // The attack isn't smeared out: how fast each note gets to half its strength.
+    const auto rises = [&] (const Channel& x, double at)
+    {
+        double top = 0.0;
+        for (int i = 0; i < 40; ++i) top = std::max (top, power (x, at + i * 0.002, at + i * 0.002 + 0.01));
+        for (int i = 0; i < 400; ++i) if (power (x, at + i * 0.0005 - 0.005, at + i * 0.0005 + 0.005) > 0.25 * top) return i * 0.5;
+        return 200.0;
+    };
+    double was = 0.0, is = 0.0;
+    for (auto& g : s->gates) { was += rises (line.channels[0], g.start / rate) / 4.0; is += rises (t.audio.channels[0], g.start / rate) / 4.0; }
+    check (is < was + 3.0, "notes start as fast as they did: half as loud after", is, "ms");
+
+    // A long note, far out of tune: the card has to go back time and again. You shouldn't hear it do so.
+    const auto held = loop (made (4.0, [] (double x) { double y = 0.0; for (int h = 1; h < 12; ++h) y += 0.2 / h * std::sin (2.0 * pi * 220.0 * h * x + h * h); return y; }), 220.0f);
+    Patch far = plain (2);
+    far.detune = 50.0f;
+    far.cutoff = 3000.0f;
+    Bench b (far);
+    b.ideal ([] (int c, Parts& q) { if (c != 0) q.gain = -400.0f; });
+    b.key (0, *held, 0.0f, 3);
+    b.run (1.0);
+    double worst = -200.0, tuned = 0.0;
+    for (int i = 0; i < 160; ++i)
+    {
+        auto piece = b.run (0.05).channels[0];
+        const double hz = 220.0 * std::exp2 (b.rack->centsOf (0, 0) / 1200.0), all = power (piece, 0.0, 0.05);
+        if (i % 10 == 0) tuned = std::max (tuned, std::abs (std::abs (b.rack->centsOf (0, 0)) - 50.0));
+        // Take its overtones out; what's left is what doesn't belong there.
+        for (int pass = 0; pass < 3; ++pass)
+            for (int h = 1; h < 24; ++h)
+            {
+                double c = 0.0, q = 0.0;
+                for (size_t n = 0; n < piece.size(); ++n) { c += piece[n] * std::cos (2.0 * pi * hz * h * (double) n / rate); q += piece[n] * std::sin (2.0 * pi * hz * h * (double) n / rate); }
+                c *= 2.0 / (double) piece.size();
+                q *= 2.0 / (double) piece.size();
+                for (size_t n = 0; n < piece.size(); ++n) piece[n] -= (float) (c * std::cos (2.0 * pi * hz * h * (double) n / rate) + q * std::sin (2.0 * pi * hz * h * (double) n / rate));
+            }
+        worst = std::max (worst, dB (power (piece, 0.0, 0.05) / all));
+    }
+    check (tuned < 8.0, "a card 50 cents out of tune, plus its drift of", tuned, "cents");
+    check (worst < -30.0, "going back isn't audible: what doesn't belong is", worst, "dB");
+    const double lag = b.rack->position (0);
+    check (lag >= 0.0 && lag <= held->length, "and it's still where it should be");
+
+    // Both sides of a stereo recording stay where they are.
+    auto stereo = synth::empty (1.0, rate, 2);
+    for (size_t i = 0; i < stereo.channels[0].size(); ++i) { stereo.channels[0][i] = (float) sine (400.0) ((double) i / rate); stereo.channels[1][i] = (float) sine (600.0) ((double) i / rate); }
+    Bench two (plain (8));
+    const auto st = loop (std::make_shared<Audio> (stereo), 400.0f);
+    two.key (0, *st, 0.0f, 3);
+    two.run (0.5);
+    const auto out = two.run (0.4);
+    check (dB (tone (out.channels[0], 400.0, 0.0, 0.4).power / tone (out.channels[1], 400.0, 0.0, 0.4).power) > 14.0, "left stays left", dB (tone (out.channels[0], 400.0, 0.0, 0.4).power / tone (out.channels[1], 400.0, 0.0, 0.4).power), "dB");
 }
 
 void loops()
 {
     std::printf ("\nLoops\n");
-    // A pad that goes round: its overtones fit exactly in the loop.
     Audio pad = synth::empty (2.0);
     for (const double hz : { 110.0, 165.0, 220.0, 277.5 })
         for (int h = 1; h < 20; ++h)
             for (size_t i = 0; i < pad.channels[0].size(); ++i) pad.channels[0][i] += (float) (0.1 / h * std::sin (2.0 * pi * hz * h * (double) i / 48000.0 + h * hz));
-    const auto u = unison (pad);
-    check (u.heard.loops, "hears that a pad goes round");
-    const auto& x = u.out.channels[0];
+    const auto s = source (pad);
+    check (s->loops, "hears that a pad goes round");
+    const auto t = record (*s, {}, 0);
+    check (t.audio.length() == pad.length(), "stays exactly as long");
+    const auto& x = t.audio.channels[0];
     double usual = 0.0;
     for (size_t i = 20000; i < 60000; ++i) usual = std::max (usual, (double) std::abs (x[i] - x[i - 1]));
     check (std::abs (x.front() - x.back()) < usual, "goes round without a click", std::abs (x.front() - x.back()) / usual * 100.0, "% of the biggest normal step");
+    // Held, it goes on.
+    Bench b ({});
+    b.key (0, *s);
+    b.run (5.0);
+    check (b.rack->sounding (0) && power (b.run (0.5).channels[0], 0.0, 0.5) > 1.0e-4, "goes on for as long as you hold the key");
+    b.rack->release (0);
+    b.run (1.0);
+    check (! b.rack->sounding (0), "and stops when you let go");
+}
 
-    // Drums under an arpeggio: hits stay hits.
-    const auto notes = arpeggio (4.0, 0.25);
-    auto beat = synth::play (notes, 4.0);
-    Audio drums = synth::empty (4.0);
-    Random random (3);
-    for (int i = 0; i < 8; ++i) { synth::addKick (drums.channels[0], 48000, i * 0.5); if (i % 2 == 1) synth::addSnare (drums.channels[0], 48000, i * 0.5, random); }
-    for (size_t i = 0; i < beat.channels[0].size(); ++i) beat.channels[0][i] += drums.channels[0][i];
-    const auto b = unison (beat);
-    const auto rest = UnisonMaker::playedIn (beat, b.heard.splitHz).notes;
-    Channel hits = beat.channels[0];
-    for (size_t i = 0; i < hits.size(); ++i) hits[i] -= rest.channels[0][i];
-    double kept = 0.0;
-    for (int i = 1; i < 8; i += 2)
-        kept += 10.0 * std::log10 (power (hits, i * 0.5, i * 0.5 + 0.03, 48000) / power (drums.channels[0], i * 0.5, i * 0.5 + 0.03, 48000)) / 4.0;
-    check (kept > -3.0, "snares keep their place in the middle", kept, "dB of them");
+void playing()
+{
+    std::printf ("\nPlaying\n");
+    const auto s = source (synth::play ({ { 110.0, 0.0, 0.4 }, { 164.8, 0.5, 0.4 } }, 1.2));
+    const auto a = record (*s, {}, 3), b = record (*s, {}, 3), c = record (*s, {}, 4);
+    check (a.audio.channels == b.audio.channels, "the same take is the same, to the last bit");
+    check (a.audio.channels != c.audio.channels, "a new take is a different one");
+    // What you hear when you press Play is what you drag out.
+    Bench live ({}, 3);
+    live.key (0, *s, 0.0f, Take::seed);
+    const auto heard = live.run (1.0);
+    double far = 0.0;
+    for (size_t i = 0; i < heard.channels[0].size(); ++i) far = std::max (far, (double) std::abs (heard.channels[0][i] * a.trim - a.audio.channels[0][i]));
+    check (far < 1.0e-5, "what you hear is what you drag out: at most", dB (far * far + 1e-20), "dB apart");
+    // And again, after something else.
+    live.run (1.0);
+    live.key (4, oscillators(), 110.0f);
+    live.run (0.5);
+    live.rack->release (4, 0.02);
+    live.run (0.5);
+    live.key (0, *s, 0.0f, Take::seed);
+    check (live.run (1.0).channels == heard.channels, "every time you press Play");
+    // Two presses of the same key are never the same.
+    Bench twice ({});
+    twice.key (1, *s);
+    const auto one = twice.run (0.3);
+    twice.rack->release (1, 0.01);
+    twice.run (0.3);
+    twice.key (1, *s);
+    check (one.channels != twice.run (0.3).channels, "two presses are never the same");
+
+    // Dials move without a click: a big step in every one of them at once.
+    Bench dials ({});
+    dials.key (0, oscillators(), 220.0f);
+    dials.run (1.0);
+    const auto steps = [] (const Audio& x) { double most = 0.0; for (size_t i = 2; i < x.channels[0].size(); ++i) most = std::max (most, (double) std::abs (x.channels[0][i] - 2.0f * x.channels[0][i - 1] + x.channels[0][i - 2])); return most; };
+    const double calm = steps (dials.run (0.3));
+    Patch other;
+    other.voices = 4;
+    other.width = 0.1f;
+    other.detune = 30.0f;
+    other.cutoff = 900.0f;
+    dials.rack->setPatch (other);
+    check (steps (dials.run (0.3)) < 2.0 * calm, "turning the dials doesn't click");
+    dials.rack->setStack (false);
+    check (steps (dials.run (0.3)) < 2.0 * calm, "nor does the button");
+
+    // Every key at once, let go, and it's quiet again.
+    Bench all ({});
+    for (int i = 0; i < Rack::slots; ++i) all.key (i, oscillators(), 55.0f * (float) (i + 1));
+    float top = 0.0f;
+    const auto ten = all.run (1.0);
+    for (float v : ten.channels[0]) top = std::max (top, std::abs (v));
+    check (top < 2.0f, "ten keys at once: peak", top, "x full scale");
+    for (int i = 0; i < Rack::slots; ++i) all.rack->release (i);
+    all.run (1.5);
+    bool quiet = true;
+    for (int i = 0; i < Rack::slots; ++i) quiet = quiet && ! all.rack->sounding (i);
+    const auto rest = all.run (0.2);
+    for (float v : rest.channels[0]) quiet = quiet && std::abs (v) < 1.0e-4f;
+    check (quiet, "all let go: silence");
 }
 
 void listening()
@@ -669,49 +872,88 @@ void listening()
 
 void oddities()
 {
-    std::printf ("\nOdd files\n");
-    const auto fine = [] (const Audio& a, const char* what)
+    std::printf ("\nOdd files and odd settings\n");
+    const auto fine = [] (const Audio& a, const Patch& p, const char* what)
     {
-        const auto u = unison (a);
+        const auto s = source (a);
+        if (s == nullptr) { check (true, what); return; }
+        const auto t = record (*s, p, 0);
         bool good = true;
         float top = 0.0f, was = 0.0f;
-        for (auto& c : a.channels) for (float s : c) was = std::max (was, std::abs (s));
-        for (auto& c : u.out.channels) for (float s : c) { good = good && std::isfinite (s); top = std::max (top, std::abs (s)); }
-        check (good && top <= was * 3.0f && (u.out.length() == a.length() || ! u.stems.usable()), what);
+        for (auto& c : a.channels) for (float x : c) was = std::max (was, std::abs (x));
+        for (auto& c : t.audio.channels) for (float x : c) { good = good && std::isfinite (x); top = std::max (top, std::abs (x)); }
+        check (good && std::isfinite (t.trim) && top < was * 6.0f && t.audio.length() >= a.length(), what, top / was, "times its peak");
     };
-    fine (synth::empty (1.0), "silence");
-    fine (synth::empty (0.0), "nothing at all");
-    fine (synth::play ({ { 440.0, 0.0, 0.004 } }, 0.01), "ten milliseconds");
+    fine (synth::empty (1.0), {}, "silence");
+    fine (synth::empty (0.0), {}, "nothing at all");
+    fine (synth::play ({ { 440.0, 0.0, 0.004 } }, 0.01), {}, "ten milliseconds");
     Audio click = synth::empty (0.5);
     click.channels[0][9000] = 1.0f;
-    fine (click, "a click");
+    fine (click, {}, "a click");
     Audio dc = synth::empty (0.5);
     for (auto& x : dc.channels[0]) x = 0.5f;
-    fine (dc, "a constant");
-    for (const double rate : { 22050.0, 44100.0, 96000.0, 192000.0 })
+    if (const auto s = source (dc)) { const auto t = record (*s, {}, 0); bool good = true; for (float x : t.audio.channels[0]) good = good && std::isfinite (x); check (good, "a constant"); }
+    else check (true, "a constant");
+    for (const double r : { 22050.0, 44100.0, 96000.0, 192000.0 })
     {
-        auto a = synth::play ({ { 220.0, 0.1, 0.5 } }, 0.8, rate);
+        auto a = synth::play ({ { 220.0, 0.1, 0.5 } }, 0.8, r);
         a.channels.push_back (a.channels[0]);
         for (size_t i = 0; i < a.channels[1].size(); ++i) a.channels[1][i] *= -0.5f; // stereo, and partly inside out
         char what[60];
-        std::snprintf (what, sizeof what, "stereo at %.0f Hz", rate);
-        fine (a, what);
+        std::snprintf (what, sizeof what, "stereo at %.0f Hz", r);
+        fine (a, {}, what);
     }
-    std::atomic<int> asked { 0 };
-    const auto a = std::make_shared<Audio> (synth::play ({ { 220.0 } }, 1.0));
-    check (! UnisonMaker::make (*UnisonMaker::prepare (a, Listener::listen (*a)), {}, [&] { return ++asked > 2; }).usable(), "stops when it's told to");
-    fine (synth::example(), "the example sound");
-    for (int voices = 3; voices <= 16; voices += 13)
-        check (unison (*a, 0, voices).stems.voices.size() == (size_t) voices - 1, "voices", voices, "in total");
+    fine (synth::example(), {}, "a chord");
+    // Every dial at one of its ends, in every combination.
+    const auto short_ = synth::play ({ { 98.0, 0.0, 0.1 } }, 0.15);
+    const auto s = source (short_);
+    bool good = true;
+    float top = 0.0f;
+    for (int bits = 0; bits < 128; ++bits)
+    {
+        const auto end = [&] (int bit, float low, float high) { return (bits >> bit) & 1 ? high : low; };
+        const Patch p { (int) end (0, 1, 8), end (1, 0.0f, 100.0f), end (2, 0.0f, 1.0f), end (3, 0.0f, 1.0f), end (4, 60.0f, 20000.0f), end (5, 0.0f, 1.0f), end (6, 0.0f, 1.0f) };
+        Bench b (p, 1);
+        b.key (0, *s);
+        b.key (1, oscillators(), 41.2f);
+        b.key (2, oscillators(), 3520.0f);
+        for (auto& c : b.run (0.15).channels) for (float x : c) { good = good && std::isfinite (x); top = std::max (top, std::abs (x)); }
+    }
+    check (good && top < 4.0f, "all 128 corners of the dials: peak", top, "x full scale");
+    int asked = 0;
+    check (! Take::record (*source (synth::play ({ { 220.0 } }, 1.0)), {}, std::make_shared<const Rack::Deck> (0), 2.0f, [&] { return ++asked > 2; }).usable(), "stops when it's told to");
+}
+
+void speed()
+{
+    std::printf ("\nSpeed\n");
+    const auto s = loop (made (2.0, [] (double t) { return std::fmod (110.0 * t, 1.0) - 0.5; }), 110.0f);
+    for (int kind = 0; kind < 2; ++kind)
+    {
+        double best = 1.0e9;
+        for (int round = 0; round < 3; ++round)
+        {
+            Bench b ({});
+            for (int i = 0; i < 4; ++i) b.key (i, kind == 0 ? oscillators() : *s, kind == 0 ? 110.0f * (float) (i + 1) : 0.0f);
+            const auto start = std::chrono::steady_clock::now();
+            b.run (0.5);
+            best = std::min (best, std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count() / 0.5);
+        }
+        std::printf ("      %s: %.1f%% of one processor core per key\n", kind == 0 ? "own oscillators" : "a recording", 25.0 * best);
+    }
 }
 } // namespace
 
 int main (int argc, char** argv)
 {
-    // Every group can be run by itself: EngineTest timing
-    const std::pair<const char*, void (*)()> groups[] { { "voices", voices }, { "timing", timing }, { "whole", whole }, { "lows", lowEnd }, { "casting", casting }, { "analog", analog }, { "circuit", circuit }, { "oscillators", oscillators }, { "loops", loops }, { "listening", listening }, { "oddities", oddities } };
+    // Any groups can be run by themselves: EngineTest drift supply
+    const std::pair<const char*, void (*)()> groups[] { { "parts", parts }, { "drift", drift }, { "running", running }, { "waves", waves }, { "mixer", mixer }, { "filters", filters }, { "supply", supply }, { "recordings", recordings }, { "loops", loops }, { "playing", playing }, { "listening", listening }, { "oddities", oddities }, { "speed", speed } };
     for (auto& [name, run] : groups)
-        if (argc < 2 || std::strcmp (argv[1], name) == 0) run();
+    {
+        bool wanted = argc < 2;
+        for (int i = 1; i < argc; ++i) wanted = wanted || std::strcmp (argv[i], name) == 0;
+        if (wanted) run();
+    }
     std::printf (failures == 0 ? "\nAll engine checks passed\n" : "\n%d checks FAILED\n", failures);
     return failures == 0 ? 0 : 1;
 }

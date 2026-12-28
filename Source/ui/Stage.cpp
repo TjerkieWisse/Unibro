@@ -146,9 +146,9 @@ void Stage::setView (const UnisonProcessor::View& v)
     }
     if (ready())
     {
-        std::vector<const uni::Voice*> up, down;
+        std::vector<const uni::Take::Voice*> up, down;
         float widest = 1.0f;
-        for (auto& voice : view.sound->stems->voices)
+        for (auto& voice : view.sound->take->voices)
         {
             (voice.cents >= 0.0f ? up : down).push_back (&voice);
             widest = std::max (widest, std::abs (voice.cents));
@@ -161,7 +161,7 @@ void Stage::setView (const UnisonProcessor::View& v)
 
 // Gives every line a voice to go to. The outermost stay the outermost; new ones come out of the middle, and
 // go back there when they're no longer needed.
-void Stage::aim (std::vector<Line>& lines, std::vector<const uni::Voice*> voices, float widest, bool fresh)
+void Stage::aim (std::vector<Line>& lines, std::vector<const uni::Take::Voice*> voices, float widest, bool fresh)
 {
     std::sort (voices.begin(), voices.end(), [] (auto* a, auto* b) { return std::abs (a->cents) > std::abs (b->cents); });
     if (lines.size() < voices.size()) lines.resize (voices.size());
@@ -193,7 +193,7 @@ void Stage::setHover (bool h)
     repaint();
 }
 
-void Stage::advance (double seconds, bool on, float loudest, float detune, float blendNow, float widthNow)
+void Stage::advance (double seconds, bool on, float loudest, float detune, float widthNow)
 {
     time += seconds;
     // A spring, so the voices fan out and settle.
@@ -209,11 +209,10 @@ void Stage::advance (double seconds, bool on, float loudest, float detune, float
 
     const float glideShare = share (seconds, 0.11);
     moving = approach (spread, 14.0f + 112.0f * std::pow (detune / 100.0f, 0.55f), glideShare, 0.02f) || moving;
-    moving = approach (blend, blendNow, glideShare) || moving;
     moving = approach (width, widthNow, glideShare) || moving;
     if (ready())
     {
-        moving = approach (count, (float) view.sound->stems->voices.size() + 1.0f, glideShare, 0.005f) || moving;
+        moving = approach (count, (float) view.sound->take->voices.size(), glideShare, 0.005f) || moving;
         moving = moving || arrival < 1.0f;
         arrival = std::min (1.0f, arrival + (float) seconds * 1.2f);
         for (auto* lines : { &above, &below })
@@ -286,17 +285,17 @@ void Stage::drawLines (juce::Graphics& g) const
     const juce::Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (juce::Rectangle<float> (outStart, 0.0f, (w - outStart) * (0.02f + 0.98f * seen) + 1.0f, (float) getHeight()).toNearestInt());
     const float height = juce::jmap (shut, 62.0f, juce::jlimit (16.0f, 40.0f, 2.6f * spread / count + 13.0f)), swing = open * 2.0f + 7.0f * swell;
-    const float angle = 0.5f * juce::MathConstants<float>::pi * blend; // blend: how bright the original is next to the voices
     const auto voice = [&] (const Line& line)
     {
-        const float bright = line.presence * std::min (1.0f, open * 1.5f) * (0.3f + 0.7f * std::sin (angle));
+        const float bright = line.presence * std::min (1.0f, open * 1.5f) * 0.95f;
         if (bright < 0.01f) return;
         // The colours go along with the waves, slower.
         const auto fill = theme::flowGradient ({ outStart, 0.0f }, { w, 0.0f }, 1.3 * (1.0 + line.place) + 0.4 * width * line.pan - time * 0.16, 1.3, bright);
         drawLine (g, line.shape, outStart, w, line.place * spread * open, height, swing, line.place * 1.4f, juce::FillType (fill), over == 1 ? 1.8f : 1.4f, open > 0.05f);
     };
     for (auto& line : above) voice (line);
-    drawLine (g, own, outStart, w, 0.0f, height, swing, 0.0f, juce::FillType (theme::ink.withAlpha (juce::jmap (shut, 1.0f, 0.25f + 0.75f * std::cos (angle)))), over == 1 ? 1.8f : 1.4f, open > 0.05f);
+    // The sound as it is, until the cards take over.
+    if (shut < 1.0f) drawLine (g, own, outStart, w, 0.0f, height, swing, 0.0f, juce::FillType (theme::ink.withAlpha (1.0f - shut)), over == 1 ? 1.8f : 1.4f, open > 0.05f);
     for (auto line = below.rbegin(); line != below.rend(); ++line) voice (*line);
 }
 
@@ -338,9 +337,11 @@ void Stage::paint (juce::Graphics& g)
     else
     {
         const auto& h = view.heard;
-        juce::String what = lengthText (view.fileSeconds);
+        const bool synth = view.sound->source->own();
+        juce::String what = synth ? "play some keys, or press Play" : lengthText (view.fileSeconds);
         const auto key = h.midi >= 0 ? juce::MidiMessage::getMidiNoteName (h.midi, true, true, 3) : juce::String();
-        if (h.segments.size() > 1) what << theme::dot() << (int) h.segments.size() << " hits";
+        if (synth) {}
+        else if (h.segments.size() > 1) what << theme::dot() << (int) h.segments.size() << " hits";
         else if (h.kind == uni::Heard::Kind::note) what << theme::dot() << "note " << key;
         else if (h.kind == uni::Heard::Kind::chord) what << theme::dot() << "chord on " << key;
         if (h.loops) what << theme::dot() << "loops";
@@ -349,7 +350,7 @@ void Stage::paint (juce::Graphics& g)
     }
     if (ready())
     {
-        if (bloom > 0.5f) write (juce::String ((int) view.sound->stems->voices.size() + 1) + " voices", "drag me into your track", true, over == 1 ? theme::ink : theme::grey);
+        if (bloom > 0.5f) write (juce::String ((int) view.sound->take->voices.size()) + " voices", "drag me into your track", true, over == 1 ? theme::ink : theme::grey);
         else write ("1 voice", "press the button", true, theme::grey);
     }
 }

@@ -39,12 +39,12 @@ private:
     Picture rings;
     float bloom = 0.0f, level = 0.0f;
     double seconds = 0.0;
-    float voices = 7.0f; // (on its way from one number to another it's in between)
+    float voices = 8.0f; // (on its way from one number to another it's in between)
     bool ready = false, working = false, hover = false;
 };
 
 // The sound comes in from the left as one line, goes through the button, and comes out as many. Every line
-// on the right is a real voice: its height is its detune, its shape its own waveform. Nothing here ever
+// on the right is a voice card: its height is its detune, its shape its own waveform. Nothing here ever
 // jumps: whatever changes, the lines glide there.
 class Stage : public juce::Component
 {
@@ -58,7 +58,7 @@ public:
     void setView (const UnisonProcessor::View&);
     void setHover (bool); // a file is held over the window
     // Once per frame. `loudest`: the highest peak since the last frame.
-    void advance (double seconds, bool on, float loudest, float detune, float blend, float width);
+    void advance (double seconds, bool on, float loudest, float detune, float width);
     float getBloom() const { return bloom; }
     juce::Point<float> centre() const { return { (float) getWidth() / 2.0f, 194.0f }; }
     static constexpr float textBelow = 164.0f; // from the button's middle to the row of words and small buttons
@@ -80,7 +80,7 @@ private:
         Shape shapeGoal;
     };
     bool ready() const { return view.sound != nullptr; }
-    void aim (std::vector<Line>&, std::vector<const uni::Voice*>, float widest, bool fresh);
+    void aim (std::vector<Line>&, std::vector<const uni::Take::Voice*>, float widest, bool fresh);
     bool glide (Line&, float amount) const;
     float ripple (float x, float phase) const;
     void drawLines (juce::Graphics&) const;
@@ -92,7 +92,7 @@ private:
     double time = 0.0;
     float bloom = 0.0f, speed = 0.0f; // the fan: 0 closed, 1 open
     float held = 0.0f, level = 0.0f, swell = 0.0f; // how loud it is, smoother and smoother
-    float spread = 60.0f, blend = 0.75f, width = 0.45f, count = 7.0f, arrival = 0.0f;
+    float spread = 60.0f, width = 0.75f, count = 8.0f, arrival = 0.0f;
     Shape own;
     std::vector<Line> above, below; // the voices tuned up and down, the outermost first
     bool hover = false, dragging = false;

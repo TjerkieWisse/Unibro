@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -47,47 +48,38 @@ struct Heard
     Kind kind = Kind::silence;
     float hz = 0.0f;     // the pitch of a note, or the lowest note of a chord
     int midi = -1;       // the nearest key, or -1
-    float splitHz = 120; // below this, unison only does harm: it stays as it is, in the middle
     bool loops = false;  // the end runs on into the start
     std::vector<Segment> segments;
-    int voices = 7;      // what suits this sound
-    float detune = 18.0f;
+    float brightHz = 5000; // nearly everything in it is below this
+    float detune = 12.0f;  // what suits this sound, in cents
 };
 
-struct Settings
+// How the synth is set.
+struct Patch
 {
-    int voices = 7;       // the original counts as one: 3 to 16
-    float detune = 18.0f; // how far the outermost voices are from the middle, in cents
-    float analog = 0.65f; // 0 to 1: from seven clean copies to a stack of old oscillators in one warm circuit
-    int take = 0;         // another take: another synth, so to say, with other errors
-    int press = 0;        // the same one, but the key was pressed again: other phases, and it's never quite the same
-    bool operator== (const Settings& o) const { return voices == o.voices && detune == o.detune && analog == o.analog && take == o.take && press == o.press; }
-};
+    int voices = 8;          // how many cards play each key
+    float detune = 12.0f;    // how far the outermost cards are tuned from the middle, in cents
+    float width = 0.75f;     // 0 to 1: how far the cards spread over left and right
+    float age = 0.5f;        // 0 to 1: how far everything is off, and how much it drifts. See Parts
+    float cutoff = 6000.0f;  // Hz, on A2
+    float resonance = 0.25f; // 0 to 1: at 1 the filters sing by themselves
+    float drive = 0.5f;      // 0 to 1: how hard the filters and the mixer are pushed
+    bool operator== (const Patch& o) const
+    {
+        return voices == o.voices && detune == o.detune && width == o.width && age == o.age && cutoff == o.cutoff && resonance == o.resonance && drive == o.drive;
+    }
+    bool operator!= (const Patch& o) const { return ! (*this == o); }
 
-// One of the added voices.
-struct Voice
-{
-    float cents = 0.0f, pan = 0.0f, gain = 1.0f;
-    int card = 0;                 // which voice card it's on, with two others
-    std::uint32_t seed = 0;       // for how it wanders, and for the shape of its wave
-    std::vector<float> shift;     // per segment: how far into its wave it starts, in seconds
-    std::vector<float> tune;      // per segment: how far this voice is out on that note, in cents
-    std::vector<float> outline;   // a small picture of it
-};
-
-// The finished sound in layers, so that the button, Blend and Width work while it plays:
-//   stack = lows + (what's left of) notes + own + middle +/- width * sides
-//   out   = original - lows - notes + the stack, warmed (see Warmth in UnisonMaker.h)
-struct Stems
-{
-    std::shared_ptr<const Audio> original, notes, lows; // lows and notes: what's played, below and above the split
-    std::shared_ptr<const Audio> own;                   // the notes once more, through the first voice card
-    Audio middle, sides;
-    double notesEnergy = 0.0, middleEnergy = 0.0, sidesEnergy = 0.0;
-    float drive = 0.0f;  // how hard the stack is driven (0: not at all) ...
-    float makeup = 1.0f; // ... and what it takes to be as loud as before
-    bool loops = false;
-    std::vector<Voice> voices;
-    bool usable() const { return original != nullptr && notes != nullptr && lows != nullptr && own != nullptr && original->length() > 0; }
+    // What suits this sound: its own detune, and filters that settle just inside it, so you hear every note
+    // open them.
+    Patch suitedTo (const Heard& h) const
+    {
+        Patch p = *this;
+        p.detune = h.detune;
+        const float hz = h.hz > 0.0f ? h.hz : 220.0f; // (the filters follow the keys: see Rack::play)
+        const double open = std::clamp (0.9 * h.brightHz / std::pow (hz / 110.0, 0.4), 500.0, 18000.0), round = open < 2000.0 ? 50.0 : 100.0;
+        p.cutoff = (float) (std::round (open / round) * round);
+        return p;
+    }
 };
 } // namespace uni

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>{{NAME}} unison button</title>
-<meta name="claude:search" content="A playable demo of {{NAME}}, a FortyVolts audio plugin that turns one sound into many voices with a single button. Drop in a synth or sample, press the round UNISON button, and set voices, detune, width, blend and analog. Black page with white type, a waveform going into the button and coloured lines fanning out of it. Also: analog synth unison, detuned oscillators, ladder filter, warm saturation, supersaw maker, chorus.">
+<meta name="claude:search" content="A playable demo of {{NAME}}, a FortyVolts audio plugin that turns one sound into many voices with a single button. Drop in a synth or sample, press the round UNISON button, and set voices, detune, width, age, filter, resonance and drive. Black page with white type, a waveform going into the button and coloured lines fanning out of it. Also: analog synth unison, eight voice cards, component tolerances, oscillator drift, filter saturation, supersaw maker.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 @font-face{font-family:Geist;font-weight:500;src:url(data:font/woff2;base64,{{MEDIUM}})}
@@ -40,11 +40,11 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
 #row small{display:block;font:13px/1.5 GeistMono,monospace;color:var(--grey);white-space:normal}
 #row>:last-child{text-align:right}
 #what.bad small{color:#ff8080}
-#dials{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:18px 28px;position:relative;padding-block:18px 0}
+#dials{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:18px 24px;position:relative;padding-block:18px 0}
 #dials::before{content:"";position:absolute;inset:0 28px auto;height:1px;background:var(--line)}
 #dials label{display:block;position:relative;font:13px/1.2 GeistMono,monospace;color:var(--grey)}
 #dials label:hover{color:var(--ink)}
-#dials output{display:block;font:300 38px/1.25 Geist,sans-serif;color:var(--ink);white-space:nowrap}
+#dials output{display:block;font:300 34px/1.25 Geist,sans-serif;color:var(--ink);white-space:nowrap}
 #dials output i{font:13px GeistMono,monospace;color:var(--grey);margin-left:7px}
 input[type=range]{-webkit-appearance:none;appearance:none;display:block;width:100%;height:44px;margin:-6px 0 0;background:none;cursor:ew-resize;touch-action:pan-y;--a:0%}
 input[type=range]::-webkit-slider-runnable-track{height:2px;border-radius:1px;background:linear-gradient(#f7f7f7,#f7f7f7) 0/var(--a) 100% no-repeat,#2c2c2c}
@@ -59,9 +59,10 @@ footer{padding-block:6px 22px;color:var(--grey);font-size:14px}
  header{flex-wrap:wrap;gap:12px;padding-top:16px}h1{padding-left:12px}header svg{height:17px}
  #stage{min-height:290px}
  #row{grid-template-columns:1fr 1fr;padding-bottom:18px}#row div:nth-child(2){grid-row:1;grid-column:1/3;justify-content:center;flex-wrap:wrap}
- #dials{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 20px}#dials output{font-size:30px}
+ #dials{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 16px}#dials output{font-size:26px}#dials output i{font-size:11px;margin-left:4px}#dials label{font-size:12px}
  #dials::before{inset-inline:18px}
 }
+@media(max-width:1000px) and (min-width:761px){#dials{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:480px){.pill{padding:0 18px}#acts{flex:1 0 100%}#acts .pill{flex:1}}
 </style>
 </head>
@@ -71,7 +72,7 @@ footer{padding-block:6px 22px;color:var(--grey);font-size:14px}
 <div id="stage"><canvas id="picture" aria-hidden="true"></canvas><button id="unison" type="button" aria-pressed="false" class="small">LISTENING</button></div>
 <div id="row">
  <p id="what"><span></span><small></small></p>
- <div><button class="pill" id="play" type="button" disabled>Play</button><button class="pill" id="take" type="button" disabled title="The same unison, sung again: other phases, other spacing">New take</button><button class="pill" id="example" type="button" hidden>Saw chord</button></div>
+ <div><button class="pill" id="play" type="button" disabled>Play</button><button class="pill" id="take" type="button" disabled title="Another set of voice cards: every part on them is off in its own way">New take</button><button class="pill" id="example" type="button" hidden>Built-in oscillators</button></div>
  <p id="out" aria-live="polite"><span></span><small></small></p>
 </div>
 <div id="dials"></div>
@@ -81,7 +82,7 @@ footer{padding-block:6px 22px;color:var(--grey);font-size:14px}
 <script id="worker" type="text/plain">
 let x;
 const words = p => { const u = new Uint8Array(x.memory.buffer); let e = p; while (u[e]) ++e; return new TextDecoder().decode(u.slice(p, e)); };
-const layer = i => [0, 1].map(c => x.channel(i, c)).filter((p, c) => c < x.width()).map(p => new Float32Array(x.memory.buffer, p, x.length()).slice());
+const layer = i => [0, 1].slice(0, i ? 2 : x.width()).map(c => new Float32Array(x.memory.buffer, x.channel(i, c), x.length(i)).slice());
 const start = async wasm => {
   const nothing = new Proxy({}, { get: () => () => 0 });
   x = (await WebAssembly.instantiate(await WebAssembly.compile(wasm), { wasi_snapshot_preview1: nothing })).exports;
@@ -96,13 +97,13 @@ onmessage = async ({ data: m }) => {
       if (m.channels) {
         x.room(m.channels.length, m.channels[0].length, m.rate);
         m.channels.forEach((c, i) => new Float32Array(x.memory.buffer, x.channel(0, i), c.length).set(c));
-      } else x.example();
-      const heard = JSON.parse(words(x.listen()));
+      }
+      const heard = JSON.parse(words(x.listen(m.channels ? 0 : 1)));
       postMessage({ id: m.id, heard, rate: x.rate(), original: layer(0) });
       return;
     }
-    const made = JSON.parse(words(x.make(m.voices, m.detune, m.analog, m.take)));
-    postMessage({ id: m.id, job: m.job, ...made, notes: layer(1), middle: layer(2), sides: layer(3), lows: layer(4), own: layer(5) });
+    const made = JSON.parse(words(x.make(m.voices, m.detune, m.width / 100, m.age / 100, m.cutoff, m.resonance / 100, m.drive / 100, m.take)));
+    postMessage({ id: m.id, ...made, unison: layer(1) });
   } catch (e) { postMessage({ id: m.id, error: String(e) }); }
 };
 </script>
@@ -111,24 +112,32 @@ onmessage = async ({ data: m }) => {
 const $ = id => document.getElementById(id), clamp = (v, a, b) => Math.min(b, Math.max(a, v)), smooth = v => (v = clamp(v, 0, 1), v * v * (3 - 2 * v));
 const app = $('app'), stage = $('stage'), canvas = $('picture'), g = canvas.getContext('2d'), button = $('unison');
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), touch = matchMedia('(hover: none)');
-const skew = Math.log(.5) / Math.log(.22); // half of the detune knob is 22 cents, as in the plugin
+// How far a dial is, from 0 to 1, for a value, and back. Detune and the filter have finer steps where it matters.
+const skew = Math.log(.5) / Math.log(.22);
+const curves = {
+  detune: [v => (v / 100) ** skew, t => 100 * t ** (1 / skew)],
+  cutoff: [v => Math.log(v / 60) / Math.log(20000 / 60), t => 60 * (20000 / 60) ** t],
+};
 
 // ---- Settings
-const settings = { on: false, voices: 7, detune: 14, width: 45, blend: 75, analog: 65, volume: -6, take: 0 };
+const usual = { voices: 8, detune: 12, width: 75, age: 50, cutoff: 6000, resonance: 25, drive: 50, volume: -6 };
+const settings = { on: false, take: 0, ...usual };
 const dials = [
-  ['voices', '', 3, 16, 1, 'How many players. The original is one of them'],
-  ['detune', 'cents', 0, 100, 0, 'How far apart the outermost voices are tuned'],
-  ['width', '%', 0, 100, 1, 'How far the voices spread to the sides'],
-  ['blend', '%', 0, 100, 1, 'The original against the added voices. 75: all about as loud'],
-  ['analog', '%', 0, 100, 1, 'An old synth: oscillators that are never quite the same, three on every card, a filter that growls when it is pushed, and one warm circuit for all'],
+  ['voices', '', 2, 8, 1, 'How many voice cards play every note'],
+  ['detune', 'cents', 0, 100, 0, 'How far apart the cards are tuned'],
+  ['width', '%', 0, 100, 1, 'How far the cards spread over left and right. The lowest lows stay in the middle'],
+  ['age', '%', 0, 100, 1, 'How far the parts on every card are off, and how much they drift. 0: a perfect machine. 50: a well kept old one. 100: it needs a technician'],
+  ['cutoff', 'Hz', 60, 20000, 0, 'How far every card\'s own filter opens. It follows the keys', 'filter'],
+  ['resonance', '%', 0, 100, 1, 'How much the filters ring. At 100 they sing by themselves'],
+  ['drive', '%', 0, 100, 1, 'How hard the filters and the mixer are pushed: warm, then growling'],
   ['volume', 'dB', -48, 6, .5, 'How loud it all is'],
 ];
-$('dials').innerHTML = dials.map(([n, , a, b, step, tip]) => `<label title="${tip}">${n}<output for="${n}"></output><input type="range" id="${n}" ${step ? `min="${a}" max="${b}" step="${step}"` : 'min="0" max="1" step="0.002"'}></label>`).join('');
+$('dials').innerHTML = dials.map(([n, , a, b, step, tip, word]) => `<label title="${tip}">${word ?? n}<output for="${n}"></output><input type="range" id="${n}" ${step ? `min="${a}" max="${b}" step="${step}"` : 'min="0" max="1" step="0.002"'}></label>`).join('');
 function showDials() {
   for (const [n, unit, a, b, step] of dials) {
-    const input = $(n), v = settings[n], text = n === 'volume' ? v.toFixed(1) : String(Math.round(v));
-    input.value = step ? v : (v / 100) ** skew;
-    const at = step ? (v - a) / (b - a) : (v / 100) ** skew;
+    const input = $(n), v = settings[n], text = n === 'volume' ? v.toFixed(1) : n === 'cutoff' && v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(Math.round(v));
+    const at = step ? (v - a) / (b - a) : curves[n][0](v);
+    input.value = step ? v : at;
     input.style.setProperty('--a', `calc(${at * 100}% + ${6 - 12 * at}px)`);
     input.setAttribute('aria-valuetext', `${text} ${unit}`);
     const out = input.previousElementSibling;
@@ -138,14 +147,14 @@ function showDials() {
 }
 $('dials').addEventListener('input', e => {
   const n = e.target.id, dial = dials.find(d => d[0] === n), v = +e.target.value;
-  settings[n] = dial[4] ? v : 100 * v ** (1 / skew);
+  settings[n] = dial[4] ? v : curves[n][1](v);
   showDials();
-  if (n === 'width' || n === 'blend' || n === 'volume') mix(.02); else remake();
+  if (n === 'volume') mix(.02); else remake();
 });
 $('dials').addEventListener('dblclick', e => {
   const n = e.target.id; if (!n) return;
-  settings[n] = { voices: sound?.heard.voices ?? 7, detune: sound?.heard.detune ?? 14, width: 45, blend: 75, analog: 65, volume: -6 }[n];
-  showDials(); mix(.02); remake();
+  settings[n] = sound?.heard[n] ?? usual[n]; // (detune and filter: what suits the sound)
+  showDials(); if (n === 'volume') mix(.02); else remake();
 });
 
 // ---- The engine, in the background
@@ -161,7 +170,7 @@ engine.onmessage = ({ data: m }) => {
     layers = null;
     const outline = outlineOf(m.original[0]), peak = Math.max(1e-4, ...outline.map(Math.abs));
     sound = { ...m, peak, shape: shapeOf(outline, peak), seconds: m.original[0].length / m.rate };
-    settings.voices = m.heard.voices; settings.detune = m.heard.detune;
+    settings.detune = m.heard.detune; settings.cutoff = m.heard.cutoff;
     showDials(); remake();
     return;
   }
@@ -177,7 +186,7 @@ function remake() {
   if (!sound) return;
   if (busy) { wanted = true; return; } // the newest setting goes when this one is done
   wanted = false; busy = true;
-  engine.postMessage({ id, voices: settings.voices, detune: settings.detune, analog: settings.analog / 100, take: settings.take });
+  engine.postMessage({ id, ...settings });
   wake();
 }
 function outlineOf(c) {
@@ -191,7 +200,7 @@ function shapeOf(outline, peak) {
   return high.map((_, i) => { let sum = 0; for (let j = -3; j <= 3; ++j) sum += weights[Math.abs(j)] * high[clamp(i + j, 0, n - 1)]; return sum; });
 }
 function begin(what) { ++id; busy = false; wanted = false; loading = true; error = ''; name = what; show(); wake(); }
-function example() { begin('Saw chord'); engine.postMessage({ id, load: true }); }
+function example() { begin('Built-in oscillators'); engine.postMessage({ id, load: true }); }
 async function open(file) {
   if (!file) return;
   const before = name;
@@ -210,33 +219,18 @@ async function open(file) {
   }
 }
 
-// ---- Playing. The layers run side by side, so the button, Width and Blend work while it plays:
-//   the original, minus its notes and lows, plus the stack of all voices after it went through the circuit.
+// ---- Playing. The original and the unison run side by side, so the button works while it plays.
 let audio, meter, master, playing = null;
 const samples = new Float32Array(1024);
-const none = { on: 0, notes: 1, own: 0, middle: 0, sides: 0, drive: 0, makeup: 1 };
-function balance() {
-  if (!settings.on || !layers) return none;
-  const [notes, middle, sides] = layers.energies, w = settings.width / 100, b = settings.blend / 100, added = middle + w * w * sides;
-  if (added <= 1e-12 || notes <= 1e-12) return none;
-  const level = Math.sin(Math.PI / 2 * b) * Math.sqrt(notes / added), original = Math.cos(Math.PI / 2 * b), much = b / .75;
-  return { on: 1, notes: original * (1 - Math.min(1, much)), own: original * Math.min(1, much), middle: level, sides: level * w, drive: layers.drive * much, makeup: 1 + (layers.makeup - 1) * much ** 1.5 };
-}
-// What the circuit adds to a straight line: x / sqrt(1 + x^2) - x, for x up to 8.
-const bent = Float32Array.from({ length: 16385 }, (_, i) => { const x = (i / 8192 - 1) * 8; return x / Math.sqrt(1 + x * x) - x; });
-function gainsOf(b) {
-  return { minus: -b.on, notes: b.notes, own: b.own, middle: b.middle, sides: b.sides, into: b.drive / 8, back: b.drive > 1e-6 ? 1 / b.drive : 0, out: b.on * b.makeup };
-}
 function mix(glide) {
   if (!audio) return;
   const now = audio.currentTime;
   master.gain.setTargetAtTime(settings.volume <= -48 ? 0 : 10 ** (settings.volume / 20), now, glide);
-  if (playing) for (const [n, v] of Object.entries(gainsOf(balance()))) playing.gains[n].gain.setTargetAtTime(v, now, glide);
+  if (playing) playing.sides.forEach((side, i) => side.gain.setTargetAtTime(+(settings.on === !!i), now, glide));
 }
-function buffer(channels, isSides) {
-  const b = audio.createBuffer(isSides ? 2 : channels.length, channels[0].length, sound.rate);
-  if (isSides) { b.copyToChannel(channels[0].map(v => -v), 0); b.copyToChannel(channels[channels.length - 1], 1); }
-  else channels.forEach((c, i) => b.copyToChannel(c, i));
+function buffer(channels) {
+  const b = audio.createBuffer(channels.length, channels[0].length, sound.rate);
+  channels.forEach((c, i) => b.copyToChannel(c, i));
   return b;
 }
 function play(from = 0, fade = .004) {
@@ -249,24 +243,18 @@ function play(from = 0, fade = .004) {
   }
   audio.resume();
   quiet(fade);
-  layers.buffers ??= { original: buffer(sound.original), notes: buffer(layers.notes), lows: buffer(layers.lows), own: buffer(layers.own), middle: buffer(layers.middle), sides: buffer(layers.sides, true) };
-  const at = audio.currentTime + .01, all = audio.createGain(), offset = from * sound.seconds;
+  sound.buffer ??= buffer(sound.original); layers.buffer ??= buffer(layers.unison);
+  const at = audio.currentTime + .01, all = audio.createGain(), offset = from * sound.seconds, sources = [], sides = [];
   all.gain.setValueAtTime(0, at); all.gain.linearRampToValueAtTime(1, at + fade);
   all.connect(master);
-  const gains = {}, tapes = {}, sources = [];
-  for (const [n, v] of Object.entries(gainsOf(balance()))) { gains[n] = audio.createGain(); gains[n].gain.value = v; }
-  for (const [n, data] of Object.entries(layers.buffers)) {
-    const source = tapes[n] = audio.createBufferSource();
-    source.buffer = data; source.loop = !!sound.heard.loops; source.start(at, offset); sources.push(source);
-  }
-  const circuit = audio.createWaveShaper(), { original, lows, notes } = tapes;
-  circuit.curve = bent;
-  original.connect(all);
-  for (const s of [lows, notes]) s.connect(gains.minus).connect(all);
-  for (const s of [lows, ...['notes', 'own', 'middle', 'sides'].map(n => tapes[n].connect(gains[n]))]) { s.connect(gains.out); s.connect(gains.into); }
-  gains.into.connect(circuit).connect(gains.back).connect(gains.out).connect(all);
-  const mine = playing = { all, gains, sources, start: at - offset };
-  sources[0].onended = () => { if (playing === mine) { playing = null; show(); } };
+  [sound.buffer, layers.buffer].forEach((data, i) => {
+    const source = audio.createBufferSource(), side = audio.createGain();
+    source.buffer = data; source.loop = !!sound.heard.loops; side.gain.value = +(settings.on === !!i);
+    source.connect(side).connect(all); source.start(at, offset);
+    sources.push(source); sides.push(side);
+  });
+  const mine = playing = { all, sides, sources, start: at - offset };
+  sources[1].onended = () => { if (playing === mine) { playing = null; show(); } };
   show(); wake();
 }
 function quiet(fade) {
@@ -310,18 +298,7 @@ canvas.onclick = e => {
 
 // ---- Saving: a 24-bit WAV. This page may only save some kinds of file; a ZIP is one, so the WAV goes in that.
 function wav() {
-  const b = balance(), n = sound.original[0].length, two = [0, 1].map(s => {
-    const c = Math.min(s, sound.original.length - 1), side = s ? b.sides : -b.sides, out = Float32Array.from(sound.original[c]);
-    if (!b.on) return out;
-    const { notes, lows, own, middle, sides } = layers, bend = x => Math.sqrt(1 + b.drive * b.drive * x * x);
-    const stack = i => lows[c][i] + b.notes * notes[c][i] + b.own * own[c][i] + b.middle * middle[c][i] + side * sides[c][i];
-    for (let i = 0, before = sound.heard.loops ? stack(n - 1) : 0; i < n; ++i) {
-      const now = stack(i); // (averaged between two samples, against false notes: see Warmth in the engine)
-      out[i] += b.makeup * (now + (now + before) * (1 / (bend(now) + bend(before)) - .5)) - lows[c][i] - notes[c][i];
-      before = now;
-    }
-    return out;
-  });
+  const from = settings.on ? layers.unison : sound.original, two = [from[0], from.at(-1)], n = from[0].length;
   let peak = 0; for (const c of two) for (const v of c) peak = Math.max(peak, Math.abs(v));
   const k = (peak > .98 ? .98 / peak : 1) * 8388607, d = new DataView(new ArrayBuffer(44 + n * 6)), t = (o, s) => [...s].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0)));
   t(0, 'RIFF'); d.setUint32(4, 36 + n * 6, true); t(8, 'WAVEfmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 2, true);
@@ -363,18 +340,18 @@ function show() {
   $('play').textContent = playing ? 'Stop' : 'Play';
   $('play').disabled = $('take').disabled = $('save').disabled = !ready;
   $('save').hidden = !saver;
-  $('example').hidden = !ready || name === 'Saw chord';
+  $('example').hidden = !ready || !!h?.own;
   $('what').classList.toggle('bad', !!error);
   words[0].textContent = name || 'A synth, a sample, a loop';
   const parts = [];
   if (h && !loading) {
     const s = sound.seconds, key = h.midi >= 0 ? keys[h.midi % 12] + (Math.floor(h.midi / 12) - 2) : '';
     parts.push(s < 10 ? s.toFixed(1) + ' s' : Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0'));
-    if (h.hits > 1) parts.push(h.hits + ' hits'); else if (h.kind === 1) parts.push('note ' + key); else if (h.kind === 2) parts.push('chord on ' + key);
+    if (h.own) parts.push('one card'); else if (h.hits > 1) parts.push(h.hits + ' hits'); else if (h.kind === 1) parts.push('note ' + key); else if (h.kind === 2) parts.push('chord on ' + key);
     if (h.loops) parts.push('loops');
   }
   words[1].textContent = error || (loading ? 'listening' : parts.join(' · ') || 'or press the circle to browse');
-  out[0].textContent = !ready ? '' : settings.on ? layers.voices.length + 1 + ' voices' : '1 voice';
+  out[0].textContent = !ready ? '' : settings.on ? layers.voices.length + ' voices' : '1 voice';
   out[1].textContent = !ready ? '' : settings.on ? (touch.matches ? 'load your own sound' : 'drop your own sound anywhere') : 'press the button';
 }
 
@@ -382,7 +359,7 @@ function show() {
 const colours = [[123, 97, 255], [0, 183, 255], [0, 217, 160], [255, 181, 71], [255, 92, 138]];
 const flow = (at, a = 1) => { at = (at % 5 + 5) % 5; const i = Math.floor(at), f = smooth(at - i), p = colours[i], q = colours[(i + 1) % 5]; return `rgba(${p.map((v, k) => Math.round(v + (q[k] - v) * f))},${a})`; };
 const gradient = (x0, y0, x1, y1, at, span, a = 1) => { const s = g.createLinearGradient(x0, y0, x1, y1); for (let i = 0; i <= 12; ++i) s.addColorStop(i / 12, flow(at + span * i / 12, a)); return s; };
-let time = 0, last = 0, bloom = 0, speed = 0, spread = 50, held = 0, level = 0, swell = 0, arrival = 0, blend = .75, width = .8, count = 7, running = false;
+let time = 0, last = 0, bloom = 0, speed = 0, spread = 50, held = 0, level = 0, swell = 0, arrival = 0, width = .75, count = 8, running = false;
 // Nothing here ever jumps: whatever changes, the lines glide there.
 let above = [], below = []; // the voices tuned up and down, the outermost first
 const share = (dt, t) => 1 - Math.exp(-dt / t); // how far something gets in one frame, when it glides most of its way in t seconds
@@ -426,8 +403,8 @@ function draw(now) {
   if (still || Math.abs(target - bloom) < .0005 && Math.abs(speed) < .005) { bloom = target; speed = 0; }
   const p = place(), { w, h, r, x: cx, y: cy } = p, want = (14 + 112 * (settings.detune / 100) ** .55) * Math.min(1, h / 380);
   const easy = still ? 1 : share(dt, .11);
-  spread += (want - spread) * easy; blend += (settings.blend / 100 - blend) * easy; width += (settings.width / 100 - width) * easy;
-  count += ((layers ? layers.voices.length + 1 : settings.voices) - count) * easy;
+  spread += (want - spread) * easy; width += (settings.width / 100 - width) * easy;
+  count += ((layers ? layers.voices.length : settings.voices) - count) * easy;
   if (layers) {
     arrival = still ? 1 : Math.min(1, arrival + dt * 1.2);
     for (const lines of [above, below]) { lines.forEach(v => glide(v, easy)); while (lines.length && !lines.at(-1).goal.presence && lines.at(-1).presence < .002) lines.pop(); }
@@ -451,14 +428,14 @@ function draw(now) {
     const big = Math.min(1, h / 380);
     g.save(); g.beginPath(); g.rect(0, 0, p.in * seen + 1, h); g.clip();
     line(sound.shape, 0, p.in, 0, 62 * big, 7 * big * swell, 0, '#f7f7f7', 1.5); g.restore();
-    const tall = big * (62 + (clamp(2.6 * spread / count + 13, 16, 40) - 62) * shut), swing = big * (2 * open + 7 * swell), b = Math.PI / 2 * blend;
+    const tall = big * (62 + (clamp(2.6 * spread / count + 13, 16, 40) - 62) * shut), swing = big * (2 * open + 7 * swell);
     const voice = v => {
-      const bright = v.presence * Math.min(1, open * 1.5) * (.3 + .7 * Math.sin(b));
+      const bright = v.presence * Math.min(1, open * 1.5) * .95;
       if (bright >= .01) line(v.shape, p.out, w, v.place * spread * open, tall, swing, v.place * 1.4, gradient(p.out, 0, w, 0, 1.3 * (1 + v.place) + .4 * width * v.pan - time * .16, 1.3, bright), 1.4, open > .05);
     };
     g.save(); g.beginPath(); g.rect(p.out, 0, (w - p.out) * (.02 + .98 * seen) + 1, h); g.clip();
     above.forEach(voice);
-    line(sound.shape, p.out, w, 0, tall, swing, 0, `rgba(247,247,247,${1 + (.25 + .75 * Math.cos(b) - 1) * shut})`, 1.4, open > .05);
+    if (shut < 1) line(sound.shape, p.out, w, 0, tall, swing, 0, `rgba(247,247,247,${1 - shut})`, 1.4, open > .05); // until the cards take over
     below.slice().reverse().forEach(voice);
     g.restore();
   }
@@ -485,7 +462,7 @@ function draw(now) {
     const a = time * 5 % (Math.PI * 2);
     g.beginPath(); g.arc(cx, cy, r - 1, a, a + 1.4); g.lineWidth = 2.5; g.strokeStyle = gradient(cx - r, cy - r, cx + r, cy + r, 0, 3); g.stroke();
   }
-  const moving = playing || hover || busy || loading || bloom !== target || swell > 0 || layers && arrival < 1 || Math.abs(want - spread) > .05 || layers && Math.abs(layers.voices.length + 1 - count) > .005 || !still && bloom > 0;
+  const moving = playing || hover || busy || loading || bloom !== target || swell > 0 || layers && arrival < 1 || Math.abs(want - spread) > .05 || layers && Math.abs(layers.voices.length - count) > .005 || !still && bloom > 0;
   if (moving && !document.hidden) requestAnimationFrame(draw); else running = false;
 }
 function wake() { if (!running) { running = true; last = performance.now(); requestAnimationFrame(draw); } }
@@ -493,7 +470,8 @@ const watch = new ResizeObserver(wake); watch.observe(stage);
 document.addEventListener('visibilitychange', wake);
 
 window.claude?.hot?.snapshot?.(() => ({ ...settings, on: false }));
-const kept = window.claude?.hot?.data; if (kept) Object.assign(settings, kept);
+const kept = window.claude?.hot?.data; if (kept) for (const n in settings) if (n in kept) settings[n] = kept[n];
+settings.voices = clamp(settings.voices, 2, 8);
 showDials(); show(); example();
 }
 </script>

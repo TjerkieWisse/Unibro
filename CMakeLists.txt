@@ -36,9 +36,9 @@ find_package(Threads REQUIRED)
 # The engine: plain C++, without JUCE.
 set(UNI_CORE
     Source/core/Listener.cpp
-    Source/core/Caster.cpp
-    Source/core/UnisonMaker.cpp
-    Source/core/VoiceCard.cpp)
+    Source/core/Source.cpp
+    Source/core/Rack.cpp
+    Source/core/Take.cpp)
 
 set(UNI_PLUGIN
     ${UNI_CORE}

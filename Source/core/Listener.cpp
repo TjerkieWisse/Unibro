@@ -148,6 +148,29 @@ std::vector<Partial> findPartials (const Channel& x, double rate, int from, int 
     return peaks;
 }
 
+// Up to where there's something to hear. (Overtones get weaker as they get higher, so higher ones count for more.)
+float findBrightness (const Channel& x, double rate, int from, int to)
+{
+    const int n = sizeFor (rate, 4096);
+    Fft fft (n);
+    const auto window = hann (n);
+    std::vector<float> in ((size_t) n), re ((size_t) fft.bins()), im ((size_t) fft.bins());
+    std::vector<double> sum ((size_t) fft.bins(), 0.0);
+    const int looks = std::clamp ((to - from) / (n / 2), 1, 12);
+    for (int look = 0; look < looks; ++look)
+    {
+        const int start = from + (looks > 1 ? (int) ((double) std::max (0, to - from - n) * look / (looks - 1)) : 0);
+        for (int i = 0; i < n; ++i) in[(size_t) i] = start + i < (int) x.size() ? x[(size_t) (start + i)] * window[(size_t) i] : 0.0f;
+        fft.forward (in.data(), re.data(), im.data());
+        for (int k = 1; k < fft.bins(); ++k) sum[(size_t) k] += ((double) re[(size_t) k] * re[(size_t) k] + (double) im[(size_t) k] * im[(size_t) k]) * k;
+    }
+    double total = 0.0, below = 0.0;
+    for (double s : sum) total += s;
+    int k = 1;
+    while (k + 1 < fft.bins() && (below += sum[(size_t) k]) < 0.95 * total) ++k;
+    return (float) (k * rate / n);
+}
+
 // One note, if one row of overtones explains nearly everything that's there.
 float findPitch (const std::vector<Partial>& peaks)
 {
@@ -244,8 +267,7 @@ Heard Listener::listen (const Audio& audio)
     }
     if (h.hz > 0.0f) h.midi = (int) std::lround (69.0 + 12.0 * std::log2 (h.hz / 440.0));
 
-    // Voices that beat on the lowest notes make them swell and vanish, so those stay in one piece.
-    h.splitHz = h.hz > 0.0f && h.hz < 100.0f ? std::min (150.0f, std::max (100.0f, h.hz * 1.6f)) : 120.0f;
+    h.brightHz = findBrightness (x, rate, h.segments[main].start, h.segments[main].end);
 
     // Does the end run on into the start?
     const int edge = (int) (rate * 0.01);
@@ -258,14 +280,13 @@ Heard Listener::listen (const Audio& audio)
         h.loops = std::abs ((double) x.front() - x.back()) <= 1.2 * steps;
     }
 
-    // Old synths in unison are tuned closer than a supersaw. High notes beat faster than low ones at the same detune, chords beat by themselves already, and a
-    // short sound is over before slow beats have started.
+    // High notes beat faster than low ones at the same detune, chords beat by themselves already, and a short
+    // sound is over before slow beats have started.
     const double seconds = (h.segments[main].end - h.segments[main].start) / rate;
-    double cents = 13.0 * std::pow (220.0 / std::max (40.0f, h.hz > 0.0f ? h.hz : 220.0f), 0.3);
+    double cents = 12.0 * std::pow (220.0 / std::max (40.0f, h.hz > 0.0f ? h.hz : 220.0f), 0.3);
     if (h.kind == Heard::Kind::chord) cents *= 0.85;
     if (seconds < 0.5) cents *= 1.3;
-    h.detune = (float) std::round (std::clamp (cents, 7.0, 26.0));
-    h.voices = 7;
+    h.detune = (float) std::round (std::clamp (cents, 6.0, 24.0));
     return h;
 }
 } // namespace uni

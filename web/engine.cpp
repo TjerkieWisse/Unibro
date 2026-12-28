@@ -1,7 +1,6 @@
 // The plugin's own engine, compiled to WebAssembly for the web demo. The page only talks to these functions.
 #include "core/Listener.h"
-#include "core/Synth.h"
-#include "core/UnisonMaker.h"
+#include "core/Take.h"
 
 #include <cstdio>
 #include <string>
@@ -16,8 +15,9 @@ namespace
 {
 std::shared_ptr<uni::Audio> sound = std::make_shared<uni::Audio>();
 uni::Heard heard;
-std::shared_ptr<const uni::UnisonMaker::Prepared> prepared;
-uni::Stems stems;
+std::shared_ptr<const uni::Source> source;
+std::shared_ptr<const uni::Rack::Deck> deck;
+uni::Take take;
 std::string text;
 
 template <typename... Args> std::string format (const char* pattern, Args... args)
@@ -36,37 +36,49 @@ EXPORT (room) void room (int channels, int length, double rate)
     sound->channels.assign ((size_t) channels, uni::Channel ((size_t) length, 0.0f));
 }
 
-EXPORT (example) void example() { sound = std::make_shared<uni::Audio> (synth::example()); }
-
-// layer: 0 the original, 1 its notes, 2 the voices' middle, 3 their sides, 4 its lows, 5 the notes through a filter.
+// layer: 0 the original, 1 the unison.
 EXPORT (channel) float* channel (int layer, int c)
 {
-    const uni::Audio* a = layer == 0 ? sound.get() : layer == 1 ? stems.notes.get() : layer == 2 ? &stems.middle
-                        : layer == 3 ? &stems.sides : layer == 4 ? stems.lows.get() : stems.own.get();
-    return a != nullptr && c < a->width() ? const_cast<float*> (a->channels[(size_t) c].data()) : nullptr;
+    auto& a = layer == 0 ? *sound : take.audio;
+    return c < a.width() ? a.channels[(size_t) c].data() : nullptr;
 }
-EXPORT (length) int length() { return sound->length(); }
+EXPORT (length) int length (int layer) { return (layer == 0 ? *sound : take.audio).length(); }
 EXPORT (width) int width() { return sound->width(); }
 EXPORT (rate) double rate() { return sound->rate; }
 
-EXPORT (listen) const char* listen()
+// Listens to the sound. Without one (own: 1), the synth's own oscillators.
+EXPORT (listen) const char* listen (int own)
 {
-    heard = uni::Listener::listen (*sound);
-    prepared = uni::UnisonMaker::prepare (sound, heard);
+    deck = std::make_shared<const uni::Rack::Deck> (0);
+    take = {};
+    if (own != 0)
+    {
+        source = uni::Source::oscillators();
+        heard = {};
+        heard.kind = uni::Heard::Kind::note;
+        heard.hz = source->hz();
+        sound = std::make_shared<uni::Audio> (uni::Take::single (*source, uni::Patch().suitedTo (heard), deck));
+    }
+    else
+    {
+        heard = uni::Listener::listen (*sound);
+        source = uni::Source::recording (sound, heard);
+    }
+    const auto suits = uni::Patch().suitedTo (heard);
     text = format (R"({"kind":%d,"midi":%d,"loops":%d,"hits":%d,)", (int) heard.kind, heard.midi, heard.loops ? 1 : 0, (int) heard.segments.size())
-         + format (R"("voices":%d,"detune":%.3f,"ready":%d})", heard.voices, (double) heard.detune, prepared != nullptr ? 1 : 0);
+         + format (R"("own":%d,"detune":%.3f,"cutoff":%.1f,"ready":%d})", own, (double) suits.detune, (double) suits.cutoff, source != nullptr ? 1 : 0);
     return text.c_str();
 }
 
-EXPORT (make) const char* make (int voices, float detune, float analog, int take)
+EXPORT (make) const char* make (int voices, float detune, float width, float age, float cutoff, float resonance, float drive, int number)
 {
-    if (prepared == nullptr) return "{}";
-    stems = uni::UnisonMaker::make (*prepared, { voices, detune, analog, take });
-    text = format (R"({"energies":[%.9g,%.9g,%.9g],)", stems.notesEnergy, stems.middleEnergy, stems.sidesEnergy)
-         + format (R"("drive":%.9g,"makeup":%.9g,"voices":[)", (double) stems.drive, (double) stems.makeup);
-    for (auto& v : stems.voices)
+    if (source == nullptr) return "{}";
+    if ((int) deck->take != number) deck = std::make_shared<const uni::Rack::Deck> ((std::uint32_t) number);
+    take = uni::Take::record (*source, { voices, detune, width, age, cutoff, resonance, drive }, deck);
+    text = R"({"voices":[)";
+    for (auto& v : take.voices)
     {
-        text += format (R"(%s{"cents":%.2f,"pan":%.3f,"outline":[)", &v != stems.voices.data() ? "," : "", (double) v.cents, (double) v.pan);
+        text += format (R"(%s{"cents":%.2f,"pan":%.3f,"outline":[)", &v != take.voices.data() ? "," : "", (double) v.cents, (double) v.pan);
         for (size_t i = 0; i < v.outline.size(); ++i) text += format (i > 0 ? ",%.4f" : "%.4f", (double) v.outline[i]);
         text += "]}";
     }

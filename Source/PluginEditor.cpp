@@ -18,22 +18,23 @@ UnisonEditor::UnisonEditor (UnisonProcessor& p) : AudioProcessorEditor (p), proc
     stage.onPress = [this] { press(); };
     stage.onPlayFrom = [this] (float at) { processor.player.startPreview (at); };
 
-    for (auto* b : { &loadButton, &exportButton, &playButton, &takeButton, &exampleButton }) addAndMakeVisible (*b);
+    for (auto* b : { &loadButton, &exportButton, &playButton, &takeButton, &oscillatorButton }) addAndMakeVisible (*b);
     exportButton.getProperties().set ("primary", true);
     loadButton.setTooltip ("Pick a sound. You can also drop one anywhere on this window");
     exportButton.setTooltip ("Save the unison as a WAV");
-    takeButton.setTooltip ("The same unison, sung again: other phases, other spacing");
+    takeButton.setTooltip ("Another set of voice cards: every part on them is off in its own way");
     loadButton.onClick = [this] { browse(); };
     exportButton.onClick = [this] { save(); };
     takeButton.onClick = [this] { processor.newTake(); };
-    exampleButton.onClick = [this] { processor.loadExample(); };
+    oscillatorButton.setTooltip ("No sound at hand? The synth has oscillators of its own: play them on your keys");
+    oscillatorButton.onClick = [this] { processor.useOscillators(); };
     playButton.onClick = [this]
     {
         if (processor.player.isPreviewing()) processor.player.stopPreview();
         else processor.player.startPreview();
     };
 
-    for (auto [dial, id] : { std::pair<Dial*, const char*> { &voices, "voices" }, { &detune, "detune" }, { &width, "width" }, { &blend, "blend" }, { &analog, "analog" }, { &volume, "volume" } })
+    for (auto [dial, id] : { std::pair<Dial*, const char*> { &voices, "voices" }, { &detune, "detune" }, { &width, "width" }, { &age, "age" }, { &cutoff, "cutoff" }, { &resonance, "resonance" }, { &drive, "drive" }, { &volume, "volume" } })
     {
         addAndMakeVisible (*dial);
         attachments.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.parameters, id, *dial));
@@ -73,9 +74,9 @@ void UnisonEditor::resized()
     const int middle = getWidth() / 2, under = stageTop + (int) (stage.centre().y + Stage::textBelow) - 16;
     playButton.setBounds (middle - 90, under, 80, 32);
     takeButton.setBounds (middle - 2, under, 92, 32);
-    exampleButton.setBounds (middle - 68, under, 136, 32);
-    constexpr int margin = 28, gap = 28;
-    const int pitch = (getWidth() - 2 * margin + gap) / 6;
+    oscillatorButton.setBounds (middle - 82, under, 164, 32);
+    constexpr int margin = 28, gap = 24;
+    const int pitch = (getWidth() - 2 * margin + gap) / (int) dials.size();
     for (size_t i = 0; i < dials.size(); ++i) dials[i]->setBounds (margin + (int) i * pitch - Dial::room, dialsTop, pitch - gap + 2 * Dial::room, 92);
 }
 
@@ -104,7 +105,7 @@ void UnisonEditor::refresh()
     const bool ready = view.sound != nullptr;
     stage.setView (view);
     for (auto* b : { &playButton, &takeButton }) b->setVisible (ready);
-    exampleButton.setVisible (! ready && ! view.loading);
+    oscillatorButton.setVisible (! ready && ! view.loading);
     exportButton.setEnabled (ready);
 }
 
@@ -119,7 +120,7 @@ void UnisonEditor::frame (double now)
     const double seconds = juce::jlimit (0.0, 0.05, now - lastFrame);
     lastFrame = now;
     auto& player = processor.player;
-    stage.advance (seconds, isOn(), player.takeLevel(), (float) detune.getValue(), (float) blend.getValue() / 100.0f, (float) width.getValue() / 100.0f);
+    stage.advance (seconds, isOn(), player.takeLevel(), (float) detune.getValue(), (float) width.getValue() / 100.0f);
     const float alive = juce::jlimit (0.0f, 1.0f, stage.getBloom());
     for (auto* d : dials) d->setAlive (d == &volume ? 0.0f : alive);
     const auto label = player.isPreviewing() ? "Stop" : "Play";
