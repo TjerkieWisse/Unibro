@@ -3,6 +3,26 @@
 #include "PluginProcessor.h"
 #include "Theme.h"
 
+// A picture that JUCE draws itself, in as many pixels as the screen has there, before the system gets it. A
+// Mac takes about 6 ms for every line with colours in it, and there can be nearly thirty of them, sixty times a second.
+struct Picture
+{
+    template <typename Draw> void paint (juce::Graphics& g, juce::Component& c, juce::Colour ground, Draw&& draw)
+    {
+        const float scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+        const int across = (int) std::ceil ((float) c.getWidth() * scale), down = (int) std::ceil ((float) c.getHeight() * scale);
+        if (image.getWidth() != across || image.getHeight() != down) image = juce::Image (juce::Image::ARGB, across, down, false, juce::SoftwareImageType());
+        image.clear (image.getBounds(), ground);
+        {
+            juce::Graphics inside (image);
+            inside.addTransform (juce::AffineTransform::scale (scale));
+            draw (inside);
+        }
+        g.drawImageTransformed (image, juce::AffineTransform::scale (1.0f / scale));
+    }
+    juce::Image image;
+};
+
 // The button everything is about. Off: a circle. On: it's lit, and its rim has come apart into one ring
 // per voice, each turning at its own pace.
 class UnisonButton : public juce::Button
@@ -15,6 +35,8 @@ public:
     void paintButton (juce::Graphics&, bool over, bool down) override;
 
 private:
+    void drawRings (juce::Graphics&) const;
+    Picture rings;
     float bloom = 0.0f, level = 0.0f;
     double seconds = 0.0;
     float voices = 7.0f; // (on its way from one number to another it's in between)
@@ -65,7 +87,7 @@ private:
     void drawLine (juce::Graphics&, const Shape&, float x0, float x1, float offset, float height, float swing, float phase, const juce::FillType&, float thickness, bool cover) const;
 
     UnisonProcessor::View view;
-    juce::Image picture; // the lines, drawn by JUCE itself: a Mac takes 6 ms for every line with colours in it
+    Picture fan;
     float peak = 1.0f;
     double time = 0.0;
     float bloom = 0.0f, speed = 0.0f; // the fan: 0 closed, 1 open

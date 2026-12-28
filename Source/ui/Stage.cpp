@@ -47,36 +47,39 @@ void UnisonButton::setMotion (float bloomNow, double secondsNow, float levelNow,
     if (! still) repaint();
 }
 
+// One ring per voice, each a circle with waves on it. Together they make the slow patterns that voices make.
+void UnisonButton::drawRings (juce::Graphics& g) const
+{
+    const auto c = getLocalBounds().toFloat().getCentre();
+    const float open = juce::jlimit (0.0f, 1.2f, bloom);
+    const int count = (int) std::ceil (std::min (voices, 12.0f));
+    for (int i = 0; i < count; ++i)
+    {
+        const float there = juce::jlimit (0.0f, 1.0f, voices - (float) i); // the newest one fades in
+        const float place = 2.0f * (float) std::fmod (0.5 + i * 0.618034, 1.0) - 1.0f; // spread out, however many there are
+        const float depth = open * there * (3.4f + 2.0f * std::abs (place) + 8.0f * level), base = radius + open * (4.0f + 3.0f * std::abs (place) + 2.0f * level);
+        const double turn = seconds * (0.24 + 0.1 * place) + i * 1.7;
+        juce::Path ring;
+        constexpr int steps = 180;
+        for (int s = 0; s < steps; ++s)
+        {
+            const double angle = 2.0 * juce::MathConstants<double>::pi * s / steps;
+            const float wave = (float) (0.55 * std::sin (6.0 * angle + turn * 2.2) + 0.45 * std::sin (4.0 * angle - turn * 1.7 + i));
+            const float r = base + depth * wave;
+            const juce::Point<float> p (c.x + r * (float) std::cos (angle + turn * 0.3), c.y + r * (float) std::sin (angle + turn * 0.3));
+            if (s == 0) ring.startNewSubPath (p); else ring.lineTo (p);
+        }
+        ring.closeSubPath();
+        g.setGradientFill (theme::flowGradient (c.translated (-radius, -radius * 0.4f), c.translated (radius, radius * 0.4f), i * 0.4 + seconds * 0.16, 1.6, 0.9f * there * std::min (1.0f, open)));
+        g.strokePath (ring, juce::PathStrokeType (1.4f));
+    }
+}
+
 void UnisonButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
     const auto c = getLocalBounds().toFloat().getCentre();
-    const float open = juce::jlimit (0.0f, 1.2f, bloom), lit = smooth (bloom * 1.6f);
-
-    // One ring per voice, each a circle with waves on it. Together they make the slow patterns that voices make.
-    if (open > 0.001f)
-    {
-        const int rings = (int) std::ceil (std::min (voices, 12.0f));
-        for (int i = 0; i < rings; ++i)
-        {
-            const float there = juce::jlimit (0.0f, 1.0f, voices - (float) i); // the newest one fades in
-            const float place = 2.0f * (float) std::fmod (0.5 + i * 0.618034, 1.0) - 1.0f; // spread out, however many there are
-            const float depth = open * there * (3.4f + 2.0f * std::abs (place) + 8.0f * level), base = radius + open * (4.0f + 3.0f * std::abs (place) + 2.0f * level);
-            const double turn = seconds * (0.24 + 0.1 * place) + i * 1.7;
-            juce::Path ring;
-            constexpr int steps = 180;
-            for (int s = 0; s < steps; ++s)
-            {
-                const double angle = 2.0 * juce::MathConstants<double>::pi * s / steps;
-                const float wave = (float) (0.55 * std::sin (6.0 * angle + turn * 2.2) + 0.45 * std::sin (4.0 * angle - turn * 1.7 + i));
-                const float r = base + depth * wave;
-                const juce::Point<float> p (c.x + r * (float) std::cos (angle + turn * 0.3), c.y + r * (float) std::sin (angle + turn * 0.3));
-                if (s == 0) ring.startNewSubPath (p); else ring.lineTo (p);
-            }
-            ring.closeSubPath();
-            g.setGradientFill (theme::flowGradient (c.translated (-radius, -radius * 0.4f), c.translated (radius, radius * 0.4f), i * 0.4 + seconds * 0.16, 1.6, 0.9f * there * std::min (1.0f, open)));
-            g.strokePath (ring, juce::PathStrokeType (1.4f));
-        }
-    }
+    const float lit = smooth (bloom * 1.6f);
+    if (bloom > 0.001f) rings.paint (g, *this, juce::Colours::transparentBlack, [this] (juce::Graphics& inside) { drawRings (inside); });
 
     const float r = radius - (down ? 2.0f : 0.0f);
     const auto disc = juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c);
@@ -311,17 +314,7 @@ void Stage::paint (juce::Graphics& g)
     }
     else
     {
-        // As many pixels as the screen has here.
-        const float scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
-        const int across = juce::roundToInt (std::ceil ((float) getWidth() * scale)), down = juce::roundToInt (std::ceil ((float) getHeight() * scale));
-        if (picture.getWidth() != across || picture.getHeight() != down) picture = juce::Image (juce::Image::ARGB, across, down, false, juce::SoftwareImageType());
-        {
-            juce::Graphics lines (picture);
-            lines.fillAll (theme::ground);
-            lines.addTransform (juce::AffineTransform::scale (scale));
-            drawLines (lines);
-        }
-        g.drawImageTransformed (picture, juce::AffineTransform::scale (1.0f / scale));
+        fan.paint (g, *this, theme::ground, [this] (juce::Graphics& inside) { drawLines (inside); });
     }
 
     // What it says under the lines.
