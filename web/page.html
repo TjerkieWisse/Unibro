@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{NAME}} unison button</title>
+<meta name="claude:search" content="A playable demo of {{NAME}}, a FortyVolts audio plugin that turns one sound into many voices with a single button. Drop in a synth or sample, press the round UNISON button, and set voices, detune, width, blend and drift. Black page with white type, a waveform going into the button and coloured lines fanning out of it. Also: supersaw maker, detune effect, stereo widener, chorus.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+@font-face{font-family:Geist;font-weight:500;src:url(data:font/woff2;base64,{{MEDIUM}})}
+@font-face{font-family:Geist;font-weight:300;src:url(data:font/woff2;base64,{{LIGHT}})}
+@font-face{font-family:GeistMono;src:url(data:font/woff2;base64,{{MONO}})}
+@font-face{font-family:Michroma;src:url(data:font/woff2;base64,{{WIDE}})}
+:root{color-scheme:dark;--ink:#f7f7f7;--grey:#a0a0a0;--line:#232323;--edge:#3a3a3a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#000;color:var(--ink);font:500 15px/1.35 Geist,system-ui,sans-serif;overflow-x:clip}
+main{min-height:100%;max-width:1320px;margin:auto;display:flex;flex-direction:column}
+header,#row,#dials,footer{padding-inline:max(28px,env(safe-area-inset-left))}
+header{display:flex;align-items:center;gap:18px;padding-block:22px 0}
+header svg{height:20px;width:auto;display:block}
+#acts{display:flex;gap:8px;align-items:center;--claude-color:#f7f7f7;--claude-background:#000;--claude-radius:22px;--claude-height:44px}
+claude-share:not(:defined){display:none}
+h1{margin:0;font:400 12px/1 Michroma,sans-serif;letter-spacing:.14em;text-transform:uppercase;border-left:1px solid var(--edge);padding:6px 0 6px 18px;flex:1}
+button{font:inherit;color:inherit}
+.pill{height:44px;padding:0 24px;border-radius:22px;border:1px solid var(--edge);background:#000;cursor:pointer;white-space:nowrap;font-size:14px}
+.pill:hover{border-color:#777;background:#141414}
+.pill.solid{background:var(--ink);color:#000;border-color:var(--ink)}
+.pill.solid:hover{background:#d9d9d9}
+.pill:disabled{background:#000;color:#8a8a8a;border-color:var(--line);cursor:default}
+:focus-visible{outline:2px solid #fff;outline-offset:3px}
+#stage{position:relative;flex:1 1 340px;min-height:320px}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#unison{position:absolute;left:50%;top:50%;translate:-50% -50%;border:0;border-radius:50%;background:none;cursor:pointer;font:400 18px/1 Michroma,sans-serif;letter-spacing:.14em;text-indent:.14em;padding:0;touch-action:manipulation;transition:color .12s}
+#unison[aria-pressed=true]{color:#000}
+#unison:focus-visible{outline-offset:14px}
+#unison.small{font-size:12px}
+#row{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center;padding-block:6px 26px}
+#row div:nth-child(2){display:flex;gap:8px}
+#row p{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px}
+#row small{display:block;font:13px/1.5 GeistMono,monospace;color:var(--grey);white-space:normal}
+#row>:last-child{text-align:right}
+#what.bad small{color:#ff8080}
+#dials{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:18px 28px;position:relative;padding-block:18px 0}
+#dials::before{content:"";position:absolute;inset:0 28px auto;height:1px;background:var(--line)}
+#dials label{display:block;position:relative;font:13px/1.2 GeistMono,monospace;color:var(--grey)}
+#dials label:hover{color:var(--ink)}
+#dials output{display:block;font:300 38px/1.25 Geist,sans-serif;color:var(--ink);white-space:nowrap}
+#dials output i{font:13px GeistMono,monospace;color:var(--grey);margin-left:7px}
+input[type=range]{-webkit-appearance:none;appearance:none;display:block;width:100%;height:44px;margin:-6px 0 0;background:none;cursor:ew-resize;touch-action:pan-y;--a:0%}
+input[type=range]::-webkit-slider-runnable-track{height:2px;border-radius:1px;background:linear-gradient(#f7f7f7,#f7f7f7) 0/var(--a) 100% no-repeat,#2c2c2c}
+input[type=range]::-moz-range-track{height:2px;border-radius:1px;background:linear-gradient(#f7f7f7,#f7f7f7) 0/var(--a) 100% no-repeat,#2c2c2c}
+.on input[type=range]:not(#volume)::-webkit-slider-runnable-track{background:linear-gradient(90deg,#7b61ff,#00b7ff,#00d9a0) 0/var(--a) 100% no-repeat,#2c2c2c}
+.on input[type=range]:not(#volume)::-moz-range-track{background:linear-gradient(90deg,#7b61ff,#00b7ff,#00d9a0) 0/var(--a) 100% no-repeat,#2c2c2c}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;background:var(--ink);margin-top:-5px;border:0}
+input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--ink);border:0}
+footer{padding-block:6px 22px;color:var(--grey);font-size:14px}
+@media(max-width:760px){
+ header,#row,#dials,footer{padding-inline:max(18px,env(safe-area-inset-left))}
+ header{flex-wrap:wrap;gap:12px;padding-top:16px}h1{padding-left:12px}header svg{height:17px}
+ #stage{min-height:290px}
+ #row{grid-template-columns:1fr 1fr;padding-bottom:18px}#row div:nth-child(2){grid-row:1;grid-column:1/3;justify-content:center;flex-wrap:wrap}
+ #dials{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 20px}#dials output{font-size:30px}
+ #dials::before{inset-inline:18px}
+}
+@media(max-width:480px){.pill{padding:0 18px}#acts{flex:1 0 100%}#acts .pill{flex:1}}
+</style>
+</head>
+<body>
+<main id="app">
+<header>{{LOGO}}<h1>{{NAME}}</h1><div id="acts"><claude-share></claude-share><button class="pill" id="load" type="button">Load</button><button class="pill solid" id="save" type="button" disabled hidden>Save</button></div><input type="file" id="file" accept="audio/*,video/mp4,.wav,.aif,.aiff,.flac,.mp3,.ogg,.m4a" hidden></header>
+<div id="stage"><canvas id="picture" aria-hidden="true"></canvas><button id="unison" type="button" aria-pressed="false" class="small">LISTENING</button></div>
+<div id="row">
+ <p id="what"><span></span><small></small></p>
+ <div><button class="pill" id="play" type="button" disabled>Play</button><button class="pill" id="take" type="button" disabled title="The same unison, sung again: other phases, other spacing">New take</button><button class="pill" id="example" type="button" hidden>Saw chord</button></div>
+ <p id="out" aria-live="polite"><span></span><small></small></p>
+</div>
+<div id="dials"></div>
+<footer>This is the plugin's own engine, running in your browser. Your sound stays on this page.</footer>
+</main>
+<script id="engine" type="text/plain">{{ENGINE}}</script>
+<script id="worker" type="text/plain">
+let x;
+const words = p => { const u = new Uint8Array(x.memory.buffer); let e = p; while (u[e]) ++e; return new TextDecoder().decode(u.slice(p, e)); };
+const layer = i => [0, 1].map(c => x.channel(i, c)).filter((p, c) => c < x.width()).map(p => new Float32Array(x.memory.buffer, p, x.length()).slice());
+const start = async wasm => {
+  const nothing = new Proxy({}, { get: () => () => 0 });
+  x = (await WebAssembly.instantiate(await WebAssembly.compile(wasm), { wasi_snapshot_preview1: nothing })).exports;
+  x._initialize();
+};
+let ready;
+onmessage = async ({ data: m }) => {
+  if (m.wasm) { ready = start(m.wasm); return; }
+  try {
+    await ready;
+    if (m.load) {
+      if (m.channels) {
+        x.room(m.channels.length, m.channels[0].length, m.rate);
+        m.channels.forEach((c, i) => new Float32Array(x.memory.buffer, x.channel(0, i), c.length).set(c));
+      } else x.example();
+      const heard = JSON.parse(words(x.listen()));
+      postMessage({ id: m.id, heard, rate: x.rate(), original: layer(0) });
+      return;
+    }
+    const made = JSON.parse(words(x.make(m.voices, m.detune, m.drift, m.take)));
+    postMessage({ id: m.id, job: m.job, ...made, notes: layer(1), middle: layer(2), sides: layer(3) });
+  } catch (e) { postMessage({ id: m.id, error: String(e) }); }
+};
+</script>
+<script>
+{
+const $ = id => document.getElementById(id), clamp = (v, a, b) => Math.min(b, Math.max(a, v)), smooth = v => (v = clamp(v, 0, 1), v * v * (3 - 2 * v));
+const app = $('app'), stage = $('stage'), canvas = $('picture'), g = canvas.getContext('2d'), button = $('unison');
+const calm = matchMedia('(prefers-reduced-motion: reduce)'), touch = matchMedia('(hover: none)');
+const skew = Math.log(.5) / Math.log(.22); // half of the detune knob is 22 cents, as in the plugin
+
+// ---- Settings
+const settings = { on: false, voices: 7, detune: 18, width: 80, blend: 75, drift: 20, volume: -6, take: 0 };
+const dials = [
+  ['voices', '', 3, 16, 1, 'How many players. The original is one of them'],
+  ['detune', 'cents', 0, 100, 0, 'How far apart the outermost voices are tuned'],
+  ['width', '%', 0, 100, 1, 'How far the voices spread to the sides'],
+  ['blend', '%', 0, 100, 1, 'The original against the added voices. 75: all about as loud'],
+  ['drift', '%', 0, 100, 1, 'How much the voices wander, like players do'],
+  ['volume', 'dB', -48, 6, .5, 'How loud it all is'],
+];
+$('dials').innerHTML = dials.map(([n, , a, b, step, tip]) => `<label title="${tip}">${n}<output for="${n}"></output><input type="range" id="${n}" ${step ? `min="${a}" max="${b}" step="${step}"` : 'min="0" max="1" step="0.002"'}></label>`).join('');
+function showDials() {
+  for (const [n, unit, a, b, step] of dials) {
+    const input = $(n), v = settings[n], text = n === 'volume' ? v.toFixed(1) : String(Math.round(v));
+    input.value = step ? v : (v / 100) ** skew;
+    const at = step ? (v - a) / (b - a) : (v / 100) ** skew;
+    input.style.setProperty('--a', `calc(${at * 100}% + ${6 - 12 * at}px)`);
+    input.setAttribute('aria-valuetext', `${text} ${unit}`);
+    const out = input.previousElementSibling;
+    out.textContent = text;
+    if (unit) out.append(Object.assign(document.createElement('i'), { textContent: unit }));
+  }
+}
+$('dials').addEventListener('input', e => {
+  const n = e.target.id, dial = dials.find(d => d[0] === n), v = +e.target.value;
+  settings[n] = dial[4] ? v : 100 * v ** (1 / skew);
+  showDials();
+  if (n === 'width' || n === 'blend' || n === 'volume') mix(.02); else remake();
+});
+$('dials').addEventListener('dblclick', e => {
+  const n = e.target.id; if (!n) return;
+  settings[n] = { voices: sound?.heard.voices ?? 7, detune: sound?.heard.detune ?? 18, width: 80, blend: 75, drift: 20, volume: -6 }[n];
+  showDials(); mix(.02); remake();
+});
+
+// ---- The engine, in the background
+const engine = new Worker(URL.createObjectURL(new Blob([$('worker').textContent], { type: 'text/javascript' })));
+engine.postMessage({ wasm: Uint8Array.from(atob($('engine').textContent.trim()), c => c.charCodeAt(0)) });
+let sound = null, layers = null, id = 0, name = '', error = '', loading = true, busy = false, wanted = false;
+engine.onmessage = ({ data: m }) => {
+  if (m.id !== id) return;
+  if (m.error) { loading = busy = false; error = 'Something went wrong. Try another sound'; show(); return; }
+  if (m.heard) {
+    if (!m.heard.ready || m.heard.kind === 0) { loading = false; error = 'It is silent. Try another sound'; show(); return; }
+    stop();
+    layers = null;
+    sound = { ...m, outline: outlineOf(m.original[0]), peak: 0, seconds: m.original[0].length / m.rate };
+    sound.peak = Math.max(1e-4, ...sound.outline.map(Math.abs));
+    settings.voices = m.heard.voices; settings.detune = m.heard.detune;
+    showDials(); remake();
+    return;
+  }
+  busy = false;
+  const first = !layers, again = wanted;
+  layers = m;
+  layers.voices.sort((a, b) => b.cents - a.cents);
+  if (first) { loading = false; arrival = 0; }
+  wake(); change(); show();
+  if (again) remake();
+};
+function remake() {
+  if (!sound) return;
+  if (busy) { wanted = true; return; } // the newest setting goes when this one is done
+  wanted = false; busy = true;
+  engine.postMessage({ id, voices: settings.voices, detune: settings.detune, drift: settings.drift / 100, take: settings.take });
+  wake();
+}
+function outlineOf(c) {
+  const o = new Array(220).fill(0);
+  for (let i = 0; i < c.length; ++i) { const k = Math.floor(i * 220 / c.length); if (Math.abs(c[i]) > Math.abs(o[k])) o[k] = c[i]; }
+  return o;
+}
+function begin(what) { ++id; busy = false; wanted = false; loading = true; error = ''; name = what; show(); wake(); }
+function example() { begin('Saw chord'); engine.postMessage({ id, load: true }); }
+async function open(file) {
+  if (!file) return;
+  const before = name;
+  begin(file.name.replace(/\.[^.]+$/, ''));
+  const mine = id;
+  try {
+    const decoded = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await file.arrayBuffer());
+    if (mine !== id) return;
+    const n = Math.min(decoded.length, 60 * decoded.sampleRate), channels = [];
+    for (let c = 0; c < Math.min(2, decoded.numberOfChannels); ++c) channels.push(decoded.getChannelData(c).slice(0, n));
+    if (!n) throw 0;
+    engine.postMessage({ id, load: true, channels, rate: decoded.sampleRate }, channels.map(c => c.buffer));
+  } catch {
+    if (mine !== id) return;
+    loading = false; error = "Can't open this file. Try a WAV"; name = sound ? before : ''; show();
+  }
+}
+
+// ---- Playing. The four layers run side by side, so the button, Width and Blend work while it plays.
+let audio, meter, master, playing = null;
+const samples = new Float32Array(1024);
+function balance() {
+  if (!settings.on || !layers) return [1, 0, 0, 0];
+  const [notes, middle, sides] = layers.energies, w = settings.width / 100, b = settings.blend / 100, added = middle + w * w * sides;
+  if (added <= 1e-12 || notes <= 1e-12) return [1, 0, 0, 0];
+  const level = Math.sin(Math.PI / 2 * b) * Math.sqrt(notes / added);
+  return [1, Math.cos(Math.PI / 2 * b) - 1, level, level * w];
+}
+function mix(glide) {
+  if (!audio) return;
+  const now = audio.currentTime;
+  master.gain.setTargetAtTime(settings.volume <= -48 ? 0 : 10 ** (settings.volume / 20), now, glide);
+  if (playing) balance().forEach((v, i) => playing.gains[i].gain.setTargetAtTime(v, now, glide));
+}
+function buffer(channels, isSides) {
+  const b = audio.createBuffer(isSides ? 2 : channels.length, channels[0].length, sound.rate);
+  if (isSides) { b.copyToChannel(channels[0].map(v => -v), 0); b.copyToChannel(channels[channels.length - 1], 1); }
+  else channels.forEach((c, i) => b.copyToChannel(c, i));
+  return b;
+}
+function play(from = 0, fade = .004) {
+  if (!layers) return;
+  if (!audio) {
+    audio = new AudioContext();
+    master = audio.createGain(); meter = audio.createAnalyser(); meter.fftSize = 1024;
+    master.gain.value = 10 ** (settings.volume / 20);
+    master.connect(meter).connect(audio.destination);
+  }
+  audio.resume();
+  quiet(fade);
+  layers.buffers ??= [buffer(sound.original), buffer(layers.notes), buffer(layers.middle), buffer(layers.sides, true)];
+  const at = audio.currentTime + .01, all = audio.createGain(), b = balance(), offset = from * sound.seconds;
+  all.gain.setValueAtTime(0, at); all.gain.linearRampToValueAtTime(1, at + fade);
+  all.connect(master);
+  const sources = [], gains = layers.buffers.map((data, i) => {
+    const source = audio.createBufferSource(), gain = audio.createGain();
+    source.buffer = data; source.loop = !!sound.heard.loops; gain.gain.value = b[i];
+    source.connect(gain).connect(all); source.start(at, offset); sources.push(source);
+    return gain;
+  });
+  const mine = playing = { all, gains, sources, start: at - offset };
+  sources[0].onended = () => { if (playing === mine) { playing = null; show(); } };
+  show(); wake();
+}
+function quiet(fade) {
+  if (!playing) return;
+  const { all, sources } = playing, now = audio.currentTime + .01;
+  all.gain.cancelScheduledValues(now); all.gain.setValueAtTime(1, now); all.gain.linearRampToValueAtTime(0, now + fade);
+  for (const s of sources) { s.onended = null; s.stop(now + fade + .01); }
+  playing = null;
+}
+function stop() { quiet(.015); show(); }
+function position() {
+  if (!playing) return -1;
+  const at = (audio.currentTime - playing.start) / sound.seconds;
+  return sound.heard.loops ? at % 1 : clamp(at, 0, 1);
+}
+function change() { if (playing) play(clamp(position(), 0, .999), .04); } // new voices take over while it plays
+
+// ---- Buttons
+button.onclick = () => {
+  if (!layers) { if (!loading) $('file').click(); return; }
+  settings.on = !settings.on;
+  if (settings.on && !playing) play(); else mix(.015);
+  show(); wake();
+};
+$('play').onclick = () => playing ? stop() : play();
+$('take').onclick = () => { ++settings.take; remake(); };
+$('example').onclick = example;
+$('load').onclick = () => $('file').click();
+$('file').onchange = e => { open(e.target.files[0]); e.target.value = ''; };
+let hover = false, inside = 0;
+const holds = e => [...e.dataTransfer?.types ?? []].includes('Files');
+addEventListener('dragenter', e => { if (holds(e)) { ++inside; hover = true; show(); wake(); } });
+addEventListener('dragleave', e => { if (holds(e) && --inside <= 0) { inside = 0; hover = false; show(); } });
+addEventListener('dragover', e => { if (holds(e)) e.preventDefault(); });
+addEventListener('drop', e => { if (!holds(e)) return; e.preventDefault(); inside = 0; hover = false; open(e.dataTransfer.files[0]); show(); });
+canvas.onclick = e => {
+  if (!layers) return;
+  const { in: a, out, w } = place(), x = e.offsetX;
+  if (x < a) play(x / a); else if (x > out) play((x - out) / (w - out));
+};
+
+// ---- Saving: a 24-bit WAV. This page may only save some kinds of file; a ZIP is one, so the WAV goes in that.
+function wav() {
+  const b = balance(), n = sound.original[0].length, two = [0, 1].map(s => {
+    const c = Math.min(s, sound.original.length - 1), side = s ? b[3] : -b[3], out = new Float32Array(n);
+    for (let i = 0; i < n; ++i) out[i] = b[0] * sound.original[c][i] + b[1] * layers.notes[c][i] + b[2] * layers.middle[c][i] + side * layers.sides[c][i];
+    return out;
+  });
+  let peak = 0; for (const c of two) for (const v of c) peak = Math.max(peak, Math.abs(v));
+  const k = (peak > .98 ? .98 / peak : 1) * 8388607, d = new DataView(new ArrayBuffer(44 + n * 6)), t = (o, s) => [...s].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0)));
+  t(0, 'RIFF'); d.setUint32(4, 36 + n * 6, true); t(8, 'WAVEfmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 2, true);
+  d.setUint32(24, sound.rate, true); d.setUint32(28, sound.rate * 6, true); d.setUint16(32, 6, true); d.setUint16(34, 24, true); t(36, 'data'); d.setUint32(40, n * 6, true);
+  for (let i = 0, o = 44; i < n; ++i) for (const c of two) { const v = Math.round(c[i] * k); d.setUint16(o, v & 0xffff, true); d.setInt8(o + 2, v >> 16); o += 3; }
+  return new Uint8Array(d.buffer);
+}
+function zip(file, data) {
+  let crc = -1; for (const v of data) { crc ^= v; for (let i = 0; i < 8; ++i) crc = crc >>> 1 ^ (crc & 1 && 0xedb88320); } crc = ~crc >>> 0;
+  const title = new TextEncoder().encode(file), size = data.length, head = (central, at) => {
+    const h = new DataView(new ArrayBuffer(central ? 46 : 30)), o = central ? 2 : 0;
+    h.setUint32(0, central ? 0x02014b50 : 0x04034b50, true); if (central) h.setUint16(4, 20, true);
+    h.setUint16(4 + o, 20, true); h.setUint16(6 + o, 0x800, true); h.setUint16(12 + o, 0x5a21, true); // stored as it is, UTF-8 name
+    h.setUint32(14 + o, crc, true); h.setUint32(18 + o, size, true); h.setUint32(22 + o, size, true); h.setUint16(26 + o, title.length, true);
+    if (central) h.setUint32(42, at, true);
+    return h;
+  };
+  const end = new DataView(new ArrayBuffer(22)), at = 30 + title.length + size;
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, 1, true); end.setUint16(10, 1, true); end.setUint32(12, 46 + title.length, true); end.setUint32(16, at, true);
+  return new Blob([head(false), title, data, head(true, 0), title, end], { type: 'application/zip' });
+}
+let saver = null;
+if (window.claude?.use) window.claude.use('downloads').then(d => { if (d) { saver = (file, data) => d.save({ filename: file + '.zip', data: zip(file + '.wav', data) }); $('save').title = 'A ZIP with the WAV in it'; show(); } });
+else saver = async (file, data) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'audio/wav' })); a.download = file + '.wav'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4); };
+$('save').onclick = async () => {
+  const file = (name.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80) || 'Sound') + (settings.on ? ' Unison' : '');
+  try { await saver(file, wav()); }
+  catch (e) { if (e?.code !== 'declined') { error = "It couldn't be saved here"; show(); } }
+};
+
+// ---- Words
+const keys = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+function show() {
+  const ready = !!layers, h = sound?.heard, words = $('what').children, out = $('out').children;
+  button.textContent = hover ? 'LET GO' : loading && !ready ? 'LISTENING' : ready ? 'UNISON' : touch.matches ? 'LOAD A SOUND' : 'DROP A SOUND';
+  button.classList.toggle('small', hover || !ready);
+  button.setAttribute('aria-pressed', settings.on && ready);
+  app.classList.toggle('on', settings.on && ready);
+  $('play').textContent = playing ? 'Stop' : 'Play';
+  $('play').disabled = $('take').disabled = $('save').disabled = !ready;
+  $('save').hidden = !saver;
+  $('example').hidden = !ready || name === 'Saw chord';
+  $('what').classList.toggle('bad', !!error);
+  words[0].textContent = name || 'A synth, a sample, a loop';
+  const parts = [];
+  if (h && !loading) {
+    const s = sound.seconds, key = h.midi >= 0 ? keys[h.midi % 12] + (Math.floor(h.midi / 12) - 2) : '';
+    parts.push(s < 10 ? s.toFixed(1) + ' s' : Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0'));
+    if (h.hits > 1) parts.push(h.hits + ' hits'); else if (h.kind === 1) parts.push('note ' + key); else if (h.kind === 2) parts.push('chord on ' + key);
+    if (h.loops) parts.push('loops');
+  }
+  words[1].textContent = error || (loading ? 'listening' : parts.join(' · ') || 'or press the circle to browse');
+  out[0].textContent = !ready ? '' : settings.on ? layers.voices.length + 1 + ' voices' : '1 voice';
+  out[1].textContent = !ready ? '' : settings.on ? (touch.matches ? 'load your own sound' : 'drop your own sound anywhere') : 'press the button';
+}
+
+// ---- The picture: one line in, one line per voice out, each as high as it's tuned
+const colours = [[123, 97, 255], [0, 183, 255], [0, 217, 160], [255, 181, 71], [255, 92, 138]];
+const flow = (at, a = 1) => { at = (at % 5 + 5) % 5; const i = Math.floor(at), f = at - i, p = colours[i], q = colours[(i + 1) % 5]; return `rgba(${p.map((v, k) => Math.round(v + (q[k] - v) * f))},${a})`; };
+const gradient = (x0, y0, x1, y1, at, span, a = 1) => { const s = g.createLinearGradient(x0, y0, x1, y1); for (let i = 0; i <= 8; ++i) s.addColorStop(i / 8, flow(at + span * i / 8, a)); return s; };
+let time = 0, last = 0, bloom = 0, speed = 0, spread = 50, level = 0, arrival = 0, running = false;
+function place() {
+  const w = stage.clientWidth, h = stage.clientHeight, r = Math.min(96, w * .19, h * .3);
+  return { w, h, r, x: w / 2, y: h / 2, in: w / 2 - r - 1, out: w / 2 + r + 1 };
+}
+function line(outline, x0, x1, y, offset, height, stroke, thick, cover) {
+  const p = place(), n = outline.length, incoming = x1 < p.x, reach = Math.min(170, (x1 - x0) * .5), pts = [];
+  for (let i = 0; i < n; ++i) {
+    const x = x0 + i / (n - 1) * (x1 - x0), d = incoming ? x1 - x : x - x0, base = y + offset * smooth(d / reach);
+    pts.push([x, base - (Math.abs(outline[i]) / sound.peak) ** .8 * height * smooth((d - 6) / 60), base]);
+  }
+  const path = new Path2D(); pts.forEach(([x, v], i) => i ? path.lineTo(x, v) : path.moveTo(x, v));
+  if (cover) { const under = new Path2D(path); for (let i = n - 1; i >= 0; i -= 3) under.lineTo(pts[i][0], pts[i][2] + 1); under.closePath(); g.fillStyle = '#000'; g.fill(under); }
+  g.strokeStyle = stroke; g.lineWidth = thick; g.lineJoin = 'round'; g.stroke(path);
+}
+function draw(now) {
+  const dt = clamp((now - last) / 1000, 0, .05); last = now;
+  const target = settings.on && layers ? 1 : 0, still = calm.matches;
+  if (!still) time += dt;
+  for (let i = 0; i < 4; ++i) { speed += ((target - bloom) * (target ? 190 : 260) - speed * (target ? 17 : 30)) * dt / 4; bloom += speed * dt / 4; }
+  if (still || Math.abs(target - bloom) < .0005 && Math.abs(speed) < .005) { bloom = target; speed = 0; }
+  const p = place(), { w, h, r, x: cx, y: cy } = p, want = (14 + 112 * (settings.detune / 100) ** .55) * Math.min(1, h / 380);
+  spread += (want - spread) * (still ? 1 : Math.min(1, dt * 14));
+  if (layers) arrival = still ? 1 : Math.min(1, arrival + dt * 1.6);
+  let now2 = 0;
+  if (playing && meter) { meter.getFloatTimeDomainData(samples); for (const v of samples) now2 = Math.max(now2, Math.abs(v)); }
+  level = Math.max(now2, level * Math.exp(-dt * 7));
+  const ratio = devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio); }
+  button.style.width = button.style.height = 2 * r + 'px';
+  g.setTransform(ratio, 0, 0, ratio, 0, 0); g.clearRect(0, 0, w, h);
+  const open = Math.max(0, bloom), shut = Math.min(1, open), seen = smooth(arrival);
+  if (!layers) {
+    g.fillStyle = hover ? '#f7f7f7' : '#6a6a6a'; g.fillRect(0, cy - .75, p.in, 1.5);
+    g.fillStyle = '#232323'; g.fillRect(p.out, cy - .75, w - p.out, 1.5);
+  } else {
+    const big = Math.min(1, h / 380);
+    g.save(); g.beginPath(); g.rect(0, 0, p.in * seen + 1, h); g.clip();
+    line(sound.outline, 0, p.in, cy, 0, 62 * big, '#f7f7f7', 1.5); g.restore();
+    const rows = [...layers.voices, { cents: 0, pan: 0, outline: sound.outline, original: true }].sort((a, b) => b.cents - a.cents);
+    const widest = Math.max(1, ...rows.map(v => Math.abs(v.cents))), tall = big * (62 + (clamp(2.6 * spread / rows.length + 13, 16, 40) - 62) * shut), b = settings.blend / 100;
+    g.save(); g.beginPath(); g.rect(p.out, 0, (w - p.out) * (.02 + .98 * seen) + 1, h); g.clip();
+    rows.forEach((v, i) => {
+      const share = v.original ? 1 + (.25 + .75 * Math.cos(Math.PI / 2 * b) - 1) * shut : Math.min(1, open * 1.5) * (.3 + .7 * Math.sin(Math.PI / 2 * b));
+      if (share < .01) return;
+      const sway = v.original ? 0 : open * (1.5 + 5 * Math.min(1, level)) * Math.sin(time * (.7 + .11 * (i + 1)) + (i + 1) * 1.9);
+      const stroke = v.original ? `rgba(247,247,247,${share})` : gradient(p.out, 0, w, 0, 2.6 * i / Math.max(1, rows.length - 1) + .4 * settings.width / 100 * v.pan, 1.3, share);
+      line(v.outline, p.out, w, cy, -v.cents / widest * spread * open + sway, tall, stroke, 1.4, open > .05);
+    });
+    g.restore();
+    const at = position();
+    if (at >= 0) {
+      g.fillStyle = 'rgba(247,247,247,.9)';
+      for (const [x, up, down] of [[at * p.in, 74 * big, 6], [p.out + at * (w - p.out), 74 * big + (spread + 34 - 74 * big) * shut, 6 + (spread + 2) * shut]]) {
+        g.fillRect(x - .5, cy - up, 1, up + down); g.beginPath(); g.arc(x, cy - up, 3, 0, 7); g.fill();
+      }
+    }
+  }
+  if (open > .001) {
+    const rings = Math.min(layers ? layers.voices.length + 1 : settings.voices, 12);
+    g.lineWidth = 1.4;
+    for (let i = 0; i < rings; ++i) {
+      const where = rings > 1 ? i / (rings - 1) * 2 - 1 : 0, k = r / 96, deep = k * open * (3 + 2.2 * Math.abs(where) + 9 * Math.min(1, level)), base = r + k * open * (4 + 3 * Math.abs(where)), turn = time * (.22 + .16 * where) + i * 1.7;
+      g.beginPath();
+      for (let s = 0; s < 120; ++s) {
+        const a = Math.PI * 2 * s / 120, d = base + deep * (.6 * Math.sin(7 * a + turn * 3) + .4 * Math.sin(4 * a - turn * 2 + i));
+        g.lineTo(cx + d * Math.cos(a + turn * .3), cy + d * Math.sin(a + turn * .3));
+      }
+      g.closePath(); g.strokeStyle = gradient(cx - r, cy - r * .4, cx + r, cy + r * .4, i * 2.4 / Math.max(1, rings - 1) + time * .05, 1.6, .9 * shut); g.stroke();
+    }
+  }
+  const lit = smooth(bloom * 1.6), shade = Math.round(247 * lit);
+  g.fillStyle = `rgb(${shade},${shade},${shade})`; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.fill();
+  if (hover || lit < 1) {
+    g.beginPath(); g.arc(cx, cy, r - 1, 0, 7); g.lineWidth = hover ? 2.5 : 1.5;
+    g.strokeStyle = hover ? gradient(cx - r, cy - r, cx + r, cy + r, time * 1.5, 3) : `rgba(247,247,247,${(layers ? 1 : .6) * (1 - lit)})`; g.stroke();
+  }
+  if ((busy || loading) && !error && lit < .5) {
+    const a = time * 5 % (Math.PI * 2);
+    g.beginPath(); g.arc(cx, cy, r - 1, a, a + 1.4); g.lineWidth = 2.5; g.strokeStyle = gradient(cx - r, cy - r, cx + r, cy + r, 0, 3); g.stroke();
+  }
+  const moving = playing || hover || busy || loading || bloom !== target || level > .001 || layers && arrival < 1 || Math.abs(want - spread) > .05 || !still && bloom > 0;
+  if (moving && !document.hidden) requestAnimationFrame(draw); else running = false;
+}
+function wake() { if (!running) { running = true; last = performance.now(); requestAnimationFrame(draw); } }
+const watch = new ResizeObserver(wake); watch.observe(stage);
+document.addEventListener('visibilitychange', wake);
+
+window.claude?.hot?.snapshot?.(() => ({ ...settings, on: false }));
+const kept = window.claude?.hot?.data; if (kept) Object.assign(settings, kept);
+showDials(); show(); example();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,134 @@
+name: Build
+
+on:
+  push:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Mac plugin holds an Intel and an Apple silicon half; each half is tested on its own kind of
+          # Mac. The installer comes from the Intel one: GitHub is sometimes out of Apple silicon Macs.
+          - { name: macOS, os: macos-15-intel, installer: true }
+          - { name: macOS-Apple-silicon, os: macos-15 }
+          - { name: Windows, os: windows-2022, installer: true }
+          - { name: Linux, os: ubuntu-24.04 }
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Name and version
+        run: |
+          echo "UNI_VERSION=$(sed -nE 's/^project\(Unibro VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)" >> "$GITHUB_ENV"
+          echo "UNI_NAME=$(sed -nE 's/^set\(UNI_PRODUCT_NAME "([^"]+)".*/\1/p' CMakeLists.txt)" >> "$GITHUB_ENV"
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libgl1-mesa-dev xvfb
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUNI_BUILD_SCREENSHOT=ON
+          cmake --build build --config Release --parallel 4
+
+      # Is it a unison? Compared with synths made in the test, where the right answer is known.
+      - name: Engine test
+        timeout-minutes: 10
+        run: |
+          test=build/UniEngineTest; if [ "$RUNNER_OS" = Windows ]; then test=build/Release/UniEngineTest.exe; fi
+          "$test"
+
+      - name: Engine test, watched for memory mistakes
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: |
+          g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -ISource tests/EngineTest.cpp Source/core/*.cpp -o engine-watched
+          ./engine-watched
+
+      - name: Plugin test
+        timeout-minutes: 5
+        run: |
+          test=build/UniPluginTest_artefacts/Release/UniPluginTest
+          run=(); if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run -a -s "-screen 0 1400x1000x24"); fi
+          ${run[@]+"${run[@]}"} "$test" screenshots
+
+      # The checks DAWs and their makers use: does the plugin behave the way a host expects?
+      - name: pluginval
+        timeout-minutes: 10
+        run: |
+          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_$RUNNER_OS.zip"
+          # GitHub's Windows machines have no unzip.
+          if [ "$RUNNER_OS" = Windows ]; then 7z x -bso0 pluginval.zip; else unzip -q pluginval.zip; fi
+          case "$RUNNER_OS" in
+            macOS) tool=(pluginval.app/Contents/MacOS/pluginval) ;;
+            Linux) tool=(xvfb-run -a ./pluginval) ;;
+            *) tool=(./pluginval.exe) ;;
+          esac
+          "${tool[@]}" --strictness-level 8 --validate-in-process --validate "build/Unibro_artefacts/Release/VST3/$UNI_NAME.vst3" | tail -40
+          exit "${PIPESTATUS[0]}"
+
+      - name: Apple's Audio Unit check
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/Unibro_artefacts/Release/AU/$UNI_NAME.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aumu Unb1 Frtv | tail -30
+          exit "${PIPESTATUS[0]}"
+
+      - name: Where it crashed
+        if: failure() && runner.os == 'macOS'
+        run: |
+          sleep 20
+          for report in ~/Library/Logs/DiagnosticReports/*.ips; do
+            [ -f "$report" ] || continue
+            echo "== $report"
+            tail -n +2 "$report" | python3 -c "
+          import json, sys
+          r = json.load(sys.stdin)
+          for f in r['threads'][r.get('faultingThread', 0)]['frames'][:40]:
+              print(r['usedImages'][f['imageIndex']].get('name'), f.get('symbol', hex(f['imageOffset'])))"
+          done
+
+      - name: macOS installer
+        if: runner.os == 'macOS' && matrix.installer
+        run: installer/mac/build-pkg.sh "$UNI_NAME" "$UNI_VERSION" build/Unibro_artefacts/Release build/installer
+
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppName=$env:UNI_NAME" "/DAppVersion=$env:UNI_VERSION" `
+            "/DArtefacts=$env:GITHUB_WORKSPACE\build\Unibro_artefacts\Release" installer\windows\installer.iss
+          exit $LASTEXITCODE
+
+      - name: Upload the installer
+        if: matrix.installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-Installer
+          path: build/installer/*
+          if-no-files-found: error
+
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-Screenshots
+          path: screenshots/*.png
+          if-no-files-found: ignore
