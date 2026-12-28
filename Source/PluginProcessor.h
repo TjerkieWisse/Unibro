@@ -94,5 +94,6 @@ private:
     juce::ThreadPool pool { 1 };
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (UnisonProcessor)
+    juce::WeakReference<UnisonProcessor> self; // for messages that may arrive when this is gone
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (UnisonProcessor)
 };

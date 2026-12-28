@@ -283,7 +283,7 @@ Audio UnisonMaker::notesOf (const Audio& audio, float splitHz)
     // What's played is steady from one moment to the next; a hit is the same across the spectrum. Comparing
     // each spot with its neighbours in time and in pitch tells which it is (Fitzgerald, 2010).
     const int n = sizeFor (audio.rate, 2048), hop = n / 4, length = audio.length(), frames = length / hop + 5, bins = n / 2 + 1;
-    constexpr int across = 13, along = 17;
+    static constexpr int across = 13, along = 17;
     const auto window = hann (n);
     std::vector<float> level ((size_t) frames * (size_t) bins, 0.0f);
     constexpr int batch = 64;

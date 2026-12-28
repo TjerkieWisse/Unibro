@@ -47,6 +47,7 @@ UnisonProcessor::UnisonProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       parameters (*this, nullptr, "settings", layout())
 {
+    self = this;
     on = parameters.getRawParameterValue ("unison");
     blend = parameters.getRawParameterValue ("blend");
     width = parameters.getRawParameterValue ("width");
@@ -185,7 +186,8 @@ void UnisonProcessor::load (juce::String name, Reader read, bool suggest)
             auto s = settings();
             s.voices = heard.voices;
             s.detune = heard.detune;
-            juce::MessageManager::callAsync ([weak = juce::WeakReference<UnisonProcessor> (this), heard, mine]
+            const auto weak = self;
+            juce::MessageManager::callAsync ([weak, heard, mine]
             {
                 if (weak == nullptr) return;
                 {

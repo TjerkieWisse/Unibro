@@ -2,7 +2,7 @@
 
 namespace
 {
-constexpr int windowWidth = 960, windowHeight = 640, top = 84, stageHeight = 400, dialsTop = 520;
+constexpr int windowWidth = 960, windowHeight = 640, stageTop = 84, stageHeight = 400, dialsTop = 520;
 } // namespace
 
 UnisonEditor::UnisonEditor (UnisonProcessor& p) : AudioProcessorEditor (p), processor (p)
@@ -70,8 +70,8 @@ void UnisonEditor::resized()
 {
     exportButton.setBounds (834, 22, 98, 36);
     loadButton.setBounds (750, 22, 76, 36);
-    stage.setBounds (0, top, getWidth(), stageHeight);
-    const int middle = getWidth() / 2, under = top + (int) (stage.centre().y + Stage::textBelow) - 16;
+    stage.setBounds (0, stageTop, getWidth(), stageHeight);
+    const int middle = getWidth() / 2, under = stageTop + (int) (stage.centre().y + Stage::textBelow) - 16;
     playButton.setBounds (middle - 90, under, 80, 32);
     takeButton.setBounds (middle - 2, under, 92, 32);
     exampleButton.setBounds (middle - 68, under, 136, 32);
