@@ -25,6 +25,15 @@ The [Serum 2 manual](https://xferrecords.com/manual/serum-2) describes up to 16 
 - **Timing.** Players in string ensembles are tens of milliseconds apart ([study](https://pmc.ncbi.nlm.nih.gov/articles/PMC4196478)). That's natural for bowed strings. For a synth stab it's a smeared attack, so we leave attacks together.
 - **Speed of beating.** Slow beating is heard as movement, strongest near 4 Hz. From about 15 Hz it turns into roughness, strongest near 70 Hz ([explanation](https://community.sw.siemens.com/articles/en_US/Knowledge/sound-modulation-metrics-fluctuation-strength-and-roughness)). Beating grows with frequency: at 18 cents, two voices around 220 Hz beat 2.3 times a second, and their tenth overtones 23 times. That's why the same detune is too much on high notes and hardly moves on low ones, and why the lows of a unison swell and vanish so slowly. Unibro suggests more cents for low notes and fewer for high ones.
 
+### What an analog stack does differently
+
+The unison of old Moog-style synths is a different thing from a supersaw. A Memorymoog has six voices of three oscillators each, and in unison all eighteen play [one line](https://www.muzines.co.uk/articles/all-for-one-and-one-for-all/5532). We looked for what sets that sound apart, and found four things.
+
+- **Tuning.** A sound designer who models such synths [describes](https://presetpatch.com/article/voice-component-modeling) voices that each hold their own small error on a given note, with only minor drift once the synth is warm, and argues that random wobbling is the wrong way to imitate it. How large? Sequential, which makes such synths, calls [5 to 10 cents between voices](https://support.sequential.com/hc/en-gb/articles/17013629319698-Analog-Synths-and-Expected-Variations) normal. A Memorymoog's owner [reports](https://www.kvraudio.com/forum/viewtopic.php?p=9253489) 2 to 5 cents on a tuned one. (That's one forum post. We found no proper measurements.)
+- **Filters.** Every voice has its own, and the same differences between parts make some voices a little brighter than others (Sequential again). A Moog filter is a ladder of four stages with feedback: 24 dB per octave. On a Minimoog it follows the keyboard by [0, about 33, about 67 or 100%](https://www.soundonsound.com/reviews/moog-minimoog-model-d). In unison all filters open together, but not quite, and that makes the sweep bigger.
+- **Saturation.** Each stage of the ladder is a pair of transistors that bends like tanh ([Huovilainen, 2004](https://dafx.de/paper-archive/details/UervgvkeeDC1a4sWDluM4Q)), and it's fed by a mixer that can be overdriven. The curve is symmetrical, so by itself it adds odd overtones.
+- **It's mono.** A stack comes out of one output. Its size is movement and weight, not width.
+
 ### Width
 
 A sound is wide when the two ears get different things. Unison does that by itself when the voices are panned. Two traps: the ears shouldn't get different *pitches* (all the high voices left, all the low ones right), and it should survive being played in mono. Pitch-shifting wideners in the tradition of the H3000 can lose focus in mono ([MicroShift review](https://www.soundshaper.org/blog/microshift-review)).
@@ -38,8 +47,18 @@ The way out: a detuned oscillator is the same overtones, each at a slightly high
 1. **Take hits and notes apart.** A steady overtone is a horizontal line in a spectrogram and a hit a vertical one, so median filters in both directions separate them (Fitzgerald, 2010). Only the notes get voices. Hits, and everything below 100 to 150 Hz (it depends on the lowest note), stay as they are, in the middle.
 2. **Start afresh at each attack.** Phases that were built up during one note mean nothing in the next. Resetting them at attacks is [Röbel's (2003)](https://hal.archives-ouvertes.fr/hal-01161124) answer to smeared attacks. For us it's also when every voice gets its own starting phase, as each new note on a synth does.
 3. **Cast the phases.** We know the overtones and the detune, so we can calculate how loud each overtone will be at every moment. For the main note we try 90 random line-ups and 110 improvements of the best one (for the others 20 to 120 in all), and keep the one that stays fullest. Slow beats weigh most, because fast ones pass before you notice.
-4. **Let voices wander.** Drift moves each voice's pitch slowly and smoothly, and never by a jump in phase (see Szabo's irregularities).
-5. **Keep it honest.** The loudness is matched to the original. High and low voices are shared out over both sides so that neither is out of tune. A loop still closes: its last 60 ms fade into how it began.
+4. **Keep it honest.** The loudness is matched to the original. High and low voices are shared out over both sides so that neither is out of tune. A loop still closes: its last 60 ms fade into how it began.
+
+### And then make it analog
+
+**Analog** goes from 0 (clean) to 100. At the usual 65:
+
+1. **Tuning.** The voices sit in three groups at −0.9, 0 and +0.9 times the detune, each off by a random amount that grows with Analog. On top of that every voice has an error of up to 2.6 cents per key, the same whenever that key returns, and a slow wander of about a cent. The suggested detune is a quarter smaller than for a supersaw.
+2. **Filters.** The magnitude of a ladder with feedback, applied to each voice in the spectrum, frame by frame. (Not its phase: every voice has a phase of its own already.) It closes to 3.4 kHz for an A2, follows the keys by a third, and opens by about half an octave at each attack. Cutoff differs by up to 11% and the pace by a factor of 2.6 between voices. The original goes through one too.
+3. **The circuit.** The sum of all voices and the lows goes through x / √(1 + x²), once per key and side, while it plays. How hard it's driven follows the loudness of the stack, not that of the file, and it's 40% less for chords, as notes that are bent together growl at each other. Bending makes overtones above what a file can hold, which fold back as false notes. Averaging the curve between two samples keeps most of them out ([Parker, Zavalishin and Le Bivic, 2016](https://dafx.de/paper-archive/details/vem_XXF5qBbfiWOH2RVVAA)), and for this particular curve the average is simply (x₁ + x₀) / (√(1 + x₁²) + √(1 + x₀²)): no special cases, nothing to look up.
+4. **Loudness.** Measured the way ears hear it (the K curve of ITU-R BS.1770), then matched to the original.
+
+What we left different on purpose: the lows don't get voices, because a bass that swells and vanishes is no use in a track; phases are still picked instead of left to chance; and there's some width (45%).
 
 ## 3. What we measured
 
@@ -51,15 +70,30 @@ By computer, on synthesised sounds where the right answer is known (`tests/Engin
 | The same, during the attack | 14 to 47 dB alike (lowest on the lowest notes) |
 | A chord of four notes | 19 dB alike |
 | After 7 seconds of notes | 15 dB alike; a copy played faster: −2.5 dB, so nothing like it |
-| Level of the attack | −0.8 dB; plain copies: +9.1 dB |
-| Loudness, button on against off | 0.4 dB |
-| Lost when played in mono | 1.3 dB |
-| Left against right | 0.2 dB, and 1.2 cents |
-| 55 Hz of a bass | moves 0.08 dB at most; its sides are at −38 dB |
+| Level of the attack | −0.2 dB; plain copies: +9.1 dB |
+| Loudness, button on against off | 0.1 dB; 1.2 dB at the worst Blend and Width |
+| Lost when played in mono | 0.3 dB |
+| Left against right | 0.0 dB, and 0.3 cents |
+| 55 Hz of a bass | moves 0.9 dB at most; its sides are at −24 dB |
 | Snares in a loop | 0.5 dB lower |
-| Weakest start of 48 notes against the original (calculated) | −2.7 dB; with random phases −8.3 dB |
-| Low overtones nearly gone (calculated) | 10.7% of the time; with random phases 14.3% |
+| Weakest start of 48 notes against the original (calculated) | −1.9 dB; with random phases −8.5 dB |
+| Low overtones nearly gone (calculated) | 9.4% of the time; with random phases 14.2% |
 | Button off | the original, bit for bit |
+
+The analog side, next to a simulated stack: nine sawtooth oscillators with their own tuning errors, three ladder filters that bend, one circuit (`tests/AnalogStack.h`). The engine only gets a recording of a single oscillator. The simulation has the same settings, so this shows that the engine does what such a synth would do. It doesn't show that those settings are any particular synth's.
+
+| | 110 Hz | 220 Hz | 440 Hz |
+|---|---|---|---|
+| Difference in colour, per third of an octave, as far as it's above −44 dB | 1.8 dB | 1.2 dB | 1.9 dB |
+| The same without Analog | 7.9 dB | 8.7 dB | 9.3 dB |
+| Difference in how much overtones come and go | 0.5 dB | 0.0 dB | 0.1 dB |
+
+| | |
+|---|---|
+| Overtones move at Detune 0 | 5.2 dB; without Analog 1.1 dB |
+| False notes from the circuit, on a high B | −62 dB (without the averaging −52 dB) |
+| New overtones on a pure tone | 5% at 65, 13% at 100 |
+| The attack | rounded by 0.4 to 1.7 dB on average, 2.6 dB at most |
 
 Not everything gets better. Casting makes thin starts rare and holes fewer, but the deepest short dips are as deep as with random phases: that's what beating is. Dense chords are harder than single notes, because overtones that share a place in the spectrum have to move together.
 

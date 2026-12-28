@@ -70,7 +70,7 @@ inline Channel play (double hz, double detune, std::uint32_t seed)
         for (int o = -1; o <= 1; ++o)
             addSaw (x, hz, 0.9 * o * detune + random.between (-1.0f, 1.0f) * (0.15 * detune + 3.0 * analog) + random.between (-4.0f, 4.0f) * analog, 1.2 * analog, random);
         const double offset = analog * random.between (-0.24f, 0.24f), opening = analog * random.between (0.7f, 1.1f), pace = random.between (0.16f, 0.42f);
-        ladder (x, [&] (double t) { return std::exp2 (14.7 - 3.8 * analog + 0.4 * std::log2 (hz / 110.0) + offset + opening * std::exp (-t / pace)); }, 1.5, 0.45);
+        ladder (x, [&] (double t) { return std::exp2 (14.7 - (5.2 - analog) * analog + std::log2 (hz / 110.0) / 3.0 + offset + opening * std::exp (-t / pace)); }, 1.0, 0.45);
         for (size_t i = 0; i < x.size(); ++i) all[i] += x[i] * envelope ((double) i / rate);
     }
     double level = 0.0;

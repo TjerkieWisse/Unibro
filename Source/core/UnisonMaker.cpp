@@ -188,15 +188,16 @@ struct Ladder
         opening = closes ? analog * random.between (0.7f, 1.1f) : 0.0f;
         pace = random.between (0.16f, 0.42f);
     }
-    // In Hz, for a note of `pitch` that started so many seconds ago. It follows the keys by 40%.
+    // In Hz, for a note of `pitch` that started so many seconds ago: at the usual setting it closes to 3.4 kHz
+    // for an A2, at the full one to 1.4 kHz. It follows the keys by a third, one of a Minimoog's settings.
     double cutoff (double pitch, double seconds) const
     {
-        const double octaves = 14.7 - 3.8 * analog + 0.4 * std::log2 (pitch / 110.0) + offset + opening * std::exp (-std::max (0.0, seconds) / pace);
+        const double octaves = 14.7 - (5.2 - analog) * analog + std::log2 (pitch / 110.0) / 3.0 + offset + opening * std::exp (-std::max (0.0, seconds) / pace);
         return std::exp2 (octaves);
     }
     static void filter (float* re, float* im, int bins, double binHz, double cutoff)
     {
-        constexpr float feedback = 1.5f; // (it sings at 4)
+        constexpr float feedback = 1.0f; // a rise of 2 dB before it falls off (at 4 it would sing by itself)
         const float scale = (float) (binHz * binHz / (cutoff * cutoff));
         for (int k = 0; k < bins; ++k)
         {

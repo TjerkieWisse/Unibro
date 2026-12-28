@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>{{NAME}} unison button</title>
-<meta name="claude:search" content="A playable demo of {{NAME}}, a FortyVolts audio plugin that turns one sound into many voices with a single button. Drop in a synth or sample, press the round UNISON button, and set voices, detune, width, blend and drift. Black page with white type, a waveform going into the button and coloured lines fanning out of it. Also: supersaw maker, detune effect, stereo widener, chorus.">
+<meta name="claude:search" content="A playable demo of {{NAME}}, a FortyVolts audio plugin that turns one sound into many voices with a single button. Drop in a synth or sample, press the round UNISON button, and set voices, detune, width, blend and analog. Black page with white type, a waveform going into the button and coloured lines fanning out of it. Also: analog synth unison, detuned oscillators, ladder filter, warm saturation, supersaw maker, chorus.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 @font-face{font-family:Geist;font-weight:500;src:url(data:font/woff2;base64,{{MEDIUM}})}
@@ -101,8 +101,8 @@ onmessage = async ({ data: m }) => {
       postMessage({ id: m.id, heard, rate: x.rate(), original: layer(0) });
       return;
     }
-    const made = JSON.parse(words(x.make(m.voices, m.detune, m.drift, m.take)));
-    postMessage({ id: m.id, job: m.job, ...made, notes: layer(1), middle: layer(2), sides: layer(3) });
+    const made = JSON.parse(words(x.make(m.voices, m.detune, m.analog, m.take)));
+    postMessage({ id: m.id, job: m.job, ...made, notes: layer(1), middle: layer(2), sides: layer(3), lows: layer(4), own: layer(5) });
   } catch (e) { postMessage({ id: m.id, error: String(e) }); }
 };
 </script>
@@ -114,13 +114,13 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)'), touch = matchMedia(
 const skew = Math.log(.5) / Math.log(.22); // half of the detune knob is 22 cents, as in the plugin
 
 // ---- Settings
-const settings = { on: false, voices: 7, detune: 18, width: 80, blend: 75, drift: 20, volume: -6, take: 0 };
+const settings = { on: false, voices: 7, detune: 14, width: 45, blend: 75, analog: 65, volume: -6, take: 0 };
 const dials = [
   ['voices', '', 3, 16, 1, 'How many players. The original is one of them'],
   ['detune', 'cents', 0, 100, 0, 'How far apart the outermost voices are tuned'],
   ['width', '%', 0, 100, 1, 'How far the voices spread to the sides'],
   ['blend', '%', 0, 100, 1, 'The original against the added voices. 75: all about as loud'],
-  ['drift', '%', 0, 100, 1, 'How much the voices wander, like players do'],
+  ['analog', '%', 0, 100, 1, 'An old synth: oscillators that are never quite in tune, a filter for every voice, and one warm circuit for them all'],
   ['volume', 'dB', -48, 6, .5, 'How loud it all is'],
 ];
 $('dials').innerHTML = dials.map(([n, , a, b, step, tip]) => `<label title="${tip}">${n}<output for="${n}"></output><input type="range" id="${n}" ${step ? `min="${a}" max="${b}" step="${step}"` : 'min="0" max="1" step="0.002"'}></label>`).join('');
@@ -144,7 +144,7 @@ $('dials').addEventListener('input', e => {
 });
 $('dials').addEventListener('dblclick', e => {
   const n = e.target.id; if (!n) return;
-  settings[n] = { voices: sound?.heard.voices ?? 7, detune: sound?.heard.detune ?? 18, width: 80, blend: 75, drift: 20, volume: -6 }[n];
+  settings[n] = { voices: sound?.heard.voices ?? 7, detune: sound?.heard.detune ?? 14, width: 45, blend: 75, analog: 65, volume: -6 }[n];
   showDials(); mix(.02); remake();
 });
 
@@ -177,7 +177,7 @@ function remake() {
   if (!sound) return;
   if (busy) { wanted = true; return; } // the newest setting goes when this one is done
   wanted = false; busy = true;
-  engine.postMessage({ id, voices: settings.voices, detune: settings.detune, drift: settings.drift / 100, take: settings.take });
+  engine.postMessage({ id, voices: settings.voices, detune: settings.detune, analog: settings.analog / 100, take: settings.take });
   wake();
 }
 function outlineOf(c) {
@@ -210,21 +210,28 @@ async function open(file) {
   }
 }
 
-// ---- Playing. The four layers run side by side, so the button, Width and Blend work while it plays.
+// ---- Playing. The layers run side by side, so the button, Width and Blend work while it plays:
+//   the original, minus its notes and lows, plus the stack of all voices after it went through the circuit.
 let audio, meter, master, playing = null;
 const samples = new Float32Array(1024);
+const none = { on: 0, notes: 1, own: 0, middle: 0, sides: 0, drive: 0, makeup: 1 };
 function balance() {
-  if (!settings.on || !layers) return [1, 0, 0, 0];
+  if (!settings.on || !layers) return none;
   const [notes, middle, sides] = layers.energies, w = settings.width / 100, b = settings.blend / 100, added = middle + w * w * sides;
-  if (added <= 1e-12 || notes <= 1e-12) return [1, 0, 0, 0];
-  const level = Math.sin(Math.PI / 2 * b) * Math.sqrt(notes / added);
-  return [1, Math.cos(Math.PI / 2 * b) - 1, level, level * w];
+  if (added <= 1e-12 || notes <= 1e-12) return none;
+  const level = Math.sin(Math.PI / 2 * b) * Math.sqrt(notes / added), original = Math.cos(Math.PI / 2 * b), much = b / .75;
+  return { on: 1, notes: original * (1 - b), own: original * b, middle: level, sides: level * w, drive: layers.drive * much, makeup: 1 + (layers.makeup - 1) * much ** 1.5 };
+}
+// What the circuit adds to a straight line: x / sqrt(1 + x^2) - x, for x up to 8.
+const bent = Float32Array.from({ length: 16385 }, (_, i) => { const x = (i / 8192 - 1) * 8; return x / Math.sqrt(1 + x * x) - x; });
+function gainsOf(b) {
+  return { minus: -b.on, notes: b.notes, own: b.own, middle: b.middle, sides: b.sides, into: b.drive / 8, back: b.drive > 1e-6 ? 1 / b.drive : 0, out: b.on * b.makeup };
 }
 function mix(glide) {
   if (!audio) return;
   const now = audio.currentTime;
   master.gain.setTargetAtTime(settings.volume <= -48 ? 0 : 10 ** (settings.volume / 20), now, glide);
-  if (playing) balance().forEach((v, i) => playing.gains[i].gain.setTargetAtTime(v, now, glide));
+  if (playing) for (const [n, v] of Object.entries(gainsOf(balance()))) playing.gains[n].gain.setTargetAtTime(v, now, glide);
 }
 function buffer(channels, isSides) {
   const b = audio.createBuffer(isSides ? 2 : channels.length, channels[0].length, sound.rate);
@@ -242,16 +249,22 @@ function play(from = 0, fade = .004) {
   }
   audio.resume();
   quiet(fade);
-  layers.buffers ??= [buffer(sound.original), buffer(layers.notes), buffer(layers.middle), buffer(layers.sides, true)];
-  const at = audio.currentTime + .01, all = audio.createGain(), b = balance(), offset = from * sound.seconds;
+  layers.buffers ??= { original: buffer(sound.original), notes: buffer(layers.notes), lows: buffer(layers.lows), own: buffer(layers.own), middle: buffer(layers.middle), sides: buffer(layers.sides, true) };
+  const at = audio.currentTime + .01, all = audio.createGain(), offset = from * sound.seconds;
   all.gain.setValueAtTime(0, at); all.gain.linearRampToValueAtTime(1, at + fade);
   all.connect(master);
-  const sources = [], gains = layers.buffers.map((data, i) => {
-    const source = audio.createBufferSource(), gain = audio.createGain();
-    source.buffer = data; source.loop = !!sound.heard.loops; gain.gain.value = b[i];
-    source.connect(gain).connect(all); source.start(at, offset); sources.push(source);
-    return gain;
-  });
+  const gains = {}, tapes = {}, sources = [];
+  for (const [n, v] of Object.entries(gainsOf(balance()))) { gains[n] = audio.createGain(); gains[n].gain.value = v; }
+  for (const [n, data] of Object.entries(layers.buffers)) {
+    const source = tapes[n] = audio.createBufferSource();
+    source.buffer = data; source.loop = !!sound.heard.loops; source.start(at, offset); sources.push(source);
+  }
+  const circuit = audio.createWaveShaper(), { original, lows, notes } = tapes;
+  circuit.curve = bent;
+  original.connect(all);
+  for (const s of [lows, notes]) s.connect(gains.minus).connect(all);
+  for (const s of [lows, ...['notes', 'own', 'middle', 'sides'].map(n => tapes[n].connect(gains[n]))]) { s.connect(gains.out); s.connect(gains.into); }
+  gains.into.connect(circuit).connect(gains.back).connect(gains.out).connect(all);
   const mine = playing = { all, gains, sources, start: at - offset };
   sources[0].onended = () => { if (playing === mine) { playing = null; show(); } };
   show(); wake();
@@ -298,8 +311,15 @@ canvas.onclick = e => {
 // ---- Saving: a 24-bit WAV. This page may only save some kinds of file; a ZIP is one, so the WAV goes in that.
 function wav() {
   const b = balance(), n = sound.original[0].length, two = [0, 1].map(s => {
-    const c = Math.min(s, sound.original.length - 1), side = s ? b[3] : -b[3], out = new Float32Array(n);
-    for (let i = 0; i < n; ++i) out[i] = b[0] * sound.original[c][i] + b[1] * layers.notes[c][i] + b[2] * layers.middle[c][i] + side * layers.sides[c][i];
+    const c = Math.min(s, sound.original.length - 1), side = s ? b.sides : -b.sides, out = Float32Array.from(sound.original[c]);
+    if (!b.on) return out;
+    const { notes, lows, own, middle, sides } = layers, bend = x => Math.sqrt(1 + b.drive * b.drive * x * x);
+    const stack = i => lows[c][i] + b.notes * notes[c][i] + b.own * own[c][i] + b.middle * middle[c][i] + side * sides[c][i];
+    for (let i = 0, before = sound.heard.loops ? stack(n - 1) : 0; i < n; ++i) {
+      const now = stack(i); // (averaged between two samples, against false notes: see Warmth in the engine)
+      out[i] += b.makeup * (now + (now + before) * (1 / (bend(now) + bend(before)) - .5)) - lows[c][i] - notes[c][i];
+      before = now;
+    }
     return out;
   });
   let peak = 0; for (const c of two) for (const v of c) peak = Math.max(peak, Math.abs(v));
