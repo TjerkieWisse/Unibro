@@ -4,6 +4,16 @@ namespace
 {
 float smooth (float x) { x = juce::jlimit (0.0f, 1.0f, x); return x * x * (3.0f - 2.0f * x); }
 
+// How far something gets in one frame, when it glides most of its way in `time` seconds.
+float share (double seconds, double time) { return (float) (1.0 - std::exp (-seconds / time)); }
+bool approach (float& value, float goal, float amount, float close = 0.0005f)
+{
+    if (value == goal) return false;
+    value += (goal - value) * amount;
+    if (std::abs (goal - value) < close) value = goal;
+    return true;
+}
+
 juce::String lengthText (double seconds)
 {
     if (seconds < 10.0) return juce::String (seconds, 1) + " s";
@@ -24,7 +34,7 @@ bool UnisonButton::hitTest (int x, int y)
     return getLocalBounds().toFloat().getCentre().getDistanceFrom ({ (float) x, (float) y }) <= radius + 4.0f;
 }
 
-void UnisonButton::setMotion (float bloomNow, double secondsNow, float levelNow, int voicesNow, bool readyNow, bool workingNow, bool hoverNow)
+void UnisonButton::setMotion (float bloomNow, double secondsNow, float levelNow, float voicesNow, bool readyNow, bool workingNow, bool hoverNow)
 {
     const bool still = bloom == bloomNow && bloom <= 0.0f && ready == readyNow && working == workingNow && ! working && hover == hoverNow && ! hover;
     bloom = bloomNow;
@@ -45,24 +55,25 @@ void UnisonButton::paintButton (juce::Graphics& g, bool over, bool down)
     // One ring per voice, each a circle with waves on it. Together they make the slow patterns that voices make.
     if (open > 0.001f)
     {
-        const int rings = std::min (voices, 12);
+        const int rings = (int) std::ceil (std::min (voices, 12.0f));
         for (int i = 0; i < rings; ++i)
         {
-            const float place = rings > 1 ? (float) i / (float) (rings - 1) * 2.0f - 1.0f : 0.0f;
-            const float depth = open * (3.0f + 2.2f * std::abs (place) + 9.0f * level), base = radius + open * (4.0f + 3.0f * std::abs (place));
-            const double turn = seconds * (0.22 + 0.16 * place) + i * 1.7;
+            const float there = juce::jlimit (0.0f, 1.0f, voices - (float) i); // the newest one fades in
+            const float place = 2.0f * (float) std::fmod (0.5 + i * 0.618034, 1.0) - 1.0f; // spread out, however many there are
+            const float depth = open * there * (3.4f + 2.0f * std::abs (place) + 8.0f * level), base = radius + open * (4.0f + 3.0f * std::abs (place) + 2.0f * level);
+            const double turn = seconds * (0.24 + 0.1 * place) + i * 1.7;
             juce::Path ring;
-            constexpr int steps = 120;
-            for (int s = 0; s <= steps; ++s)
+            constexpr int steps = 180;
+            for (int s = 0; s < steps; ++s)
             {
                 const double angle = 2.0 * juce::MathConstants<double>::pi * s / steps;
-                const float wave = (float) (0.6 * std::sin (7.0 * angle + turn * 3.0) + 0.4 * std::sin (4.0 * angle - turn * 2.0 + i));
+                const float wave = (float) (0.55 * std::sin (6.0 * angle + turn * 2.2) + 0.45 * std::sin (4.0 * angle - turn * 1.7 + i));
                 const float r = base + depth * wave;
                 const juce::Point<float> p (c.x + r * (float) std::cos (angle + turn * 0.3), c.y + r * (float) std::sin (angle + turn * 0.3));
                 if (s == 0) ring.startNewSubPath (p); else ring.lineTo (p);
             }
             ring.closeSubPath();
-            g.setGradientFill (theme::flowGradient (c.translated (-radius, -radius * 0.4f), c.translated (radius, radius * 0.4f), i * 2.4 / std::max (1, rings - 1) + seconds * 0.05, 1.6, 0.9f * std::min (1.0f, open)));
+            g.setGradientFill (theme::flowGradient (c.translated (-radius, -radius * 0.4f), c.translated (radius, radius * 0.4f), i * 0.4 + seconds * 0.16, 1.6, 0.9f * there * std::min (1.0f, open)));
             g.strokePath (ring, juce::PathStrokeType (1.4f));
         }
     }
@@ -107,13 +118,69 @@ void Stage::resized()
     button.setBounds (juce::Rectangle<int> (280, 280).withCentre (centre().toInt()));
 }
 
+// From a waveform to a line: how high it is, with its sharpest corners taken off.
+static std::vector<float> shapeOf (const std::vector<float>& outline, float peak)
+{
+    const int n = (int) outline.size();
+    std::vector<float> high ((size_t) n), out ((size_t) n);
+    for (int i = 0; i < n; ++i) high[(size_t) i] = std::pow (std::min (1.0f, std::abs (outline[(size_t) i]) / peak), 0.8f);
+    constexpr float weights[] { 0.28f, 0.22f, 0.105f, 0.035f };
+    for (int i = 0; i < n; ++i)
+        for (int j = -3; j <= 3; ++j) out[(size_t) i] += weights[std::abs (j)] * high[(size_t) juce::jlimit (0, n - 1, i + j)];
+    return out;
+}
+
 void Stage::setView (const UnisonProcessor::View& v)
 {
-    if (v.outline != view.outline) arrival = 0.0f; // a new sound: its line comes in
+    const bool fresh = v.outline != view.outline; // a new sound: its line comes in
     view = v;
-    peak = 1.0e-4f;
-    for (float o : view.outline) peak = std::max (peak, std::abs (o));
+    if (fresh)
+    {
+        arrival = 0.0f;
+        peak = 1.0e-4f;
+        for (float o : view.outline) peak = std::max (peak, std::abs (o));
+        own = shapeOf (view.outline, peak);
+    }
+    if (ready())
+    {
+        std::vector<const uni::Voice*> up, down;
+        float widest = 1.0f;
+        for (auto& voice : view.sound->stems.voices)
+        {
+            (voice.cents >= 0.0f ? up : down).push_back (&voice);
+            widest = std::max (widest, std::abs (voice.cents));
+        }
+        aim (above, std::move (up), widest, fresh);
+        aim (below, std::move (down), widest, fresh);
+    }
     repaint();
+}
+
+// Gives every line a voice to go to. The outermost stay the outermost; new ones come out of the middle, and
+// go back there when they're no longer needed.
+void Stage::aim (std::vector<Line>& lines, std::vector<const uni::Voice*> voices, float widest, bool fresh)
+{
+    std::sort (voices.begin(), voices.end(), [] (auto* a, auto* b) { return std::abs (a->cents) > std::abs (b->cents); });
+    if (lines.size() < voices.size()) lines.resize (voices.size());
+    for (size_t i = 0; i < lines.size(); ++i)
+    {
+        auto& line = lines[i];
+        line.presenceGoal = i < voices.size() ? 1.0f : 0.0f;
+        line.placeGoal = i < voices.size() ? -voices[i]->cents / widest : 0.0f;
+        if (i >= voices.size()) continue;
+        line.panGoal = voices[i]->pan;
+        line.shapeGoal = shapeOf (voices[i]->outline, peak);
+        if (fresh || line.shape.size() != line.shapeGoal.size()) line.shape = line.shapeGoal;
+    }
+}
+
+bool Stage::glide (Line& line, float amount) const
+{
+    bool moving = approach (line.place, line.placeGoal, amount);
+    moving = approach (line.pan, line.panGoal, amount) || moving;
+    moving = approach (line.presence, line.presenceGoal, amount) || moving;
+    for (size_t i = 0; i < line.shape.size(); ++i) moving = approach (line.shape[i], line.shapeGoal[i], amount) || moving;
+    return moving;
 }
 
 void Stage::setHover (bool h)
@@ -123,59 +190,76 @@ void Stage::setHover (bool h)
     repaint();
 }
 
-void Stage::advance (double seconds, bool on, float playheadNow, float levelNow, float detune, float blendNow, float widthNow)
+void Stage::advance (double seconds, bool on, float loudest, float detune, float blendNow, float widthNow)
 {
     time += seconds;
     // A spring, so the voices fan out and settle.
-    const float target = on && ready() ? 1.0f : 0.0f, before = bloom;
+    const float target = on && ready() ? 1.0f : 0.0f;
+    bool moving = bloom != target || bloom > 0.0f;
     for (int i = 0; i < 4; ++i)
     {
-        const float dt = (float) std::min (seconds, 0.05) / 4.0f;
-        speed += ((target - bloom) * (on ? 190.0f : 260.0f) - speed * (on ? 17.0f : 30.0f)) * dt;
+        const float dt = (float) seconds / 4.0f;
+        speed += ((target - bloom) * (on ? 85.0f : 120.0f) - speed * (on ? 15.0f : 22.0f)) * dt;
         bloom += speed * dt;
     }
     if (std::abs (target - bloom) < 0.0005f && std::abs (speed) < 0.005f) { bloom = target; speed = 0.0f; }
-    const float wanted = 14.0f + 112.0f * std::pow (detune / 100.0f, 0.55f), spreadBefore = spread;
-    spread += (wanted - spread) * std::min (1.0f, (float) seconds * 14.0f);
-    if (std::abs (wanted - spread) < 0.05f) spread = wanted;
-    const float arrivalBefore = arrival;
-    if (ready()) arrival = std::min (1.0f, arrival + (float) seconds * 1.6f);
-    level = std::max (levelNow, level * (float) std::exp (-seconds * 7.0));
-    if (level < 0.001f) level = 0.0f;
 
-    const bool moving = bloom != before || spread != spreadBefore || arrival != arrivalBefore || playheadNow != playhead || level > 0.0f || blendNow != blend || widthNow != width;
-    playhead = playheadNow;
-    blend = blendNow;
-    width = widthNow;
-    button.setMotion (bloom, time, std::min (1.0f, level), view.sound != nullptr ? (int) view.sound->stems.voices.size() + 1 : 7, ready(), view.loading || view.making, hover);
+    const float glideShare = share (seconds, 0.11);
+    moving = approach (spread, 14.0f + 112.0f * std::pow (detune / 100.0f, 0.55f), glideShare, 0.02f) || moving;
+    moving = approach (blend, blendNow, glideShare) || moving;
+    moving = approach (width, widthNow, glideShare) || moving;
+    if (ready())
+    {
+        moving = approach (count, (float) view.sound->stems.voices.size() + 1.0f, glideShare, 0.005f) || moving;
+        moving = moving || arrival < 1.0f;
+        arrival = std::min (1.0f, arrival + (float) seconds * 1.2f);
+        for (auto* lines : { &above, &below })
+        {
+            for (auto& line : *lines) moving = glide (line, glideShare) || moving;
+            while (! lines->empty() && lines->back().presence == 0.0f && lines->back().presenceGoal == 0.0f) lines->pop_back();
+        }
+    }
+
+    // Loudness comes in steps, one per block of sound. The picture breathes with it: up quickly, down slowly,
+    // and rounded off at both ends.
+    held = std::max (std::min (1.0f, loudest), held * (1.0f - share (seconds, 0.12)));
+    level += (held - level) * share (seconds, held > level ? 0.1 : 0.5);
+    swell += (level - swell) * share (seconds, 0.09);
+    if (held < 0.001f && swell < 0.001f) held = level = swell = 0.0f;
+    moving = moving || swell > 0.0f;
+
+    button.setMotion (bloom, time, swell, count, ready(), view.loading || view.making, hover);
     if (moving) repaint();
 }
 
-void Stage::drawLine (juce::Graphics& g, const std::vector<float>& outline, float x0, float x1, float y, float offset, float height, const juce::FillType& fill, float thickness, bool cover)
+// The sound flowing from left to right: long, slow waves that every line rides on. -1 to 1.
+float Stage::ripple (float x, float phase) const
 {
-    const auto n = (int) outline.size();
-    juce::Path line;
+    const float t = (float) std::fmod (time, 400.0 * juce::MathConstants<double>::pi); // (all speeds below fit a whole number of times)
+    return 0.62f * std::sin (x * 0.0185f - t * 1.9f + phase) + 0.38f * std::sin (x * 0.0105f - t * 1.2f + phase * 1.7f);
+}
+
+void Stage::drawLine (juce::Graphics& g, const Shape& shape, float x0, float x1, float offset, float height, float swing, float phase, const juce::FillType& fill, float thickness, bool cover) const
+{
+    const auto n = (int) shape.size();
+    if (n < 2) return;
+    const float y = centre().y;
     const bool incoming = x1 < centre().x;
+    juce::Path line;
+    std::vector<juce::Point<float>> ground ((size_t) n);
     for (int i = 0; i < n; ++i)
     {
-        const float u = (float) i / (float) (n - 1), x = x0 + u * (x1 - x0);
-        const float fromButton = incoming ? x1 - x : x - x0;
-        // All lines leave from one point; and near the button and the edge of the window they're calm.
-        const float base = y + offset * smooth (fromButton / 170.0f);
-        const float calm = smooth ((fromButton - 6.0f) / 60.0f);
-        const float shape = std::abs (outline[(size_t) i]) / peak;
-        const float up = std::pow (shape, 0.8f) * height * calm;
-        if (i == 0) line.startNewSubPath (x, base - up); else line.lineTo (x, base - up);
+        const float x = x0 + (float) i / (float) (n - 1) * (x1 - x0), fromButton = incoming ? x1 - x : x - x0;
+        // All lines leave from one point; and near the button they're calm.
+        const float base = y + (offset + swing * ripple (x, phase)) * smooth (fromButton / 190.0f);
+        const float top = base - shape[(size_t) i] * height * smooth ((fromButton - 6.0f) / 70.0f);
+        ground[(size_t) i] = { x, base + 1.0f };
+        if (i == 0) line.startNewSubPath (x, top); else line.lineTo (x, top);
     }
     if (cover)
     {
         auto under = line;
-        under.lineTo (x1, y + offset * smooth ((incoming ? 0.0f : x1 - x0) / 170.0f) + 1.0f);
-        for (int i = n - 1; i >= 0; i -= 6)
-        {
-            const float x = x0 + (float) i / (float) (n - 1) * (x1 - x0);
-            under.lineTo (x, y + offset * smooth ((incoming ? x1 - x : x - x0) / 170.0f) + 1.0f);
-        }
+        for (int i = n - 1; i >= 0; i -= 3) under.lineTo (ground[(size_t) i]);
         under.closeSubPath();
         g.setColour (theme::ground);
         g.fillPath (under);
@@ -199,53 +283,29 @@ void Stage::paint (juce::Graphics& g)
     }
     else
     {
-        const auto& v = view.outline;
-        const float seen = smooth (arrival), open = std::max (0.0f, bloom);
+        const float seen = smooth (arrival), open = std::max (0.0f, bloom), shut = std::min (1.0f, open);
         // What comes in.
         {
             const juce::Graphics::ScopedSaveState state (g);
             g.reduceClipRegion (juce::Rectangle<float> (0.0f, 0.0f, inEnd * seen + 1.0f, (float) getHeight()).toNearestInt());
-            drawLine (g, v, 0.0f, inEnd, c.y, 0.0f, 62.0f, juce::FillType (over == -1 ? juce::Colours::white : theme::ink), over == -1 ? 1.9f : 1.5f, false);
+            drawLine (g, own, 0.0f, inEnd, 0.0f, 62.0f, 7.0f * swell, 0.0f, juce::FillType (over == -1 ? juce::Colours::white : theme::ink), over == -1 ? 1.9f : 1.5f, false);
         }
         // What goes out: every voice where its detune puts it, highest at the back.
-        const auto& voices = view.sound->stems.voices;
-        struct Row { float cents; const std::vector<float>* outline; float pan; bool original; };
-        std::vector<Row> rows { { 0.0f, &v, 0.0f, true } };
-        float widest = 1.0f;
-        for (auto& voice : voices) { rows.push_back ({ voice.cents, &voice.outline, voice.pan, false }); widest = std::max (widest, std::abs (voice.cents)); }
-        std::sort (rows.begin(), rows.end(), [] (auto& a, auto& b) { return a.cents > b.cents; });
-        const float height = juce::jmap (std::min (1.0f, open), 62.0f, juce::jlimit (16.0f, 40.0f, 2.6f * spread / (float) rows.size() + 13.0f));
-        int i = 0;
-        for (auto& row : rows)
+        const juce::Graphics::ScopedSaveState state (g);
+        g.reduceClipRegion (juce::Rectangle<float> (outStart, 0.0f, (w - outStart) * (0.02f + 0.98f * seen) + 1.0f, (float) getHeight()).toNearestInt());
+        const float height = juce::jmap (shut, 62.0f, juce::jlimit (16.0f, 40.0f, 2.6f * spread / count + 13.0f)), swing = open * 2.0f + 7.0f * swell;
+        const float angle = 0.5f * juce::MathConstants<float>::pi * blend; // blend: how bright the original is next to the voices
+        const auto voice = [&] (const Line& line)
         {
-            const float place = -row.cents / widest;
-            const float hue = 2.6f * (float) i++ / (float) std::max<size_t> (1, rows.size() - 1);
-            // Blend: how bright the original is next to the added voices.
-            const float share = row.original ? juce::jmap (std::min (1.0f, open), 1.0f, 0.25f + 0.75f * (float) std::cos (0.5 * juce::MathConstants<double>::pi * blend))
-                                             : std::min (1.0f, open * 1.5f) * (0.3f + 0.7f * (float) std::sin (0.5 * juce::MathConstants<double>::pi * blend));
-            if (share < 0.01f) continue;
-            const float sway = open * (1.5f + 5.0f * std::min (1.0f, level)) * (float) std::sin (time * (0.7 + 0.11 * i) + i * 1.9);
-            juce::FillType fill = row.original ? juce::FillType (theme::ink.withAlpha (share))
-                                               : juce::FillType (theme::flowGradient ({ outStart, 0.0f }, { w, 0.0f }, hue + 0.4 * width * row.pan, 1.3, share));
-            const juce::Graphics::ScopedSaveState state (g);
-            g.reduceClipRegion (juce::Rectangle<float> (outStart, 0.0f, (w - outStart) * (0.02f + 0.98f * seen) + 1.0f, (float) getHeight()).toNearestInt());
-            drawLine (g, *row.outline, outStart, w, c.y, place * spread * open + (row.original ? 0.0f : sway), height, fill, over == 1 ? 1.8f : 1.4f, open > 0.05f);
-        }
-
-        // Where it is now, in both.
-        if (playhead >= 0.0f)
-        {
-            const float reach = 74.0f, tall = juce::jmap (std::min (1.0f, open), reach, spread + 34.0f);
-            const float a = playhead * inEnd, b = outStart + playhead * (w - outStart);
-            const auto mark = [&] (float x, float up, float down)
-            {
-                g.setColour (theme::ink.withAlpha (0.9f));
-                g.fillRect (juce::Rectangle<float> (x - 0.5f, c.y - up, 1.0f, up + down));
-                g.fillEllipse (juce::Rectangle<float> (6.0f, 6.0f).withCentre ({ x, c.y - up }));
-            };
-            mark (a, reach, 6.0f);
-            mark (b, tall, juce::jmap (std::min (1.0f, open), 6.0f, spread + 8.0f));
-        }
+            const float bright = line.presence * std::min (1.0f, open * 1.5f) * (0.3f + 0.7f * std::sin (angle));
+            if (bright < 0.01f) return;
+            // The colours go along with the waves, slower.
+            const auto fill = theme::flowGradient ({ outStart, 0.0f }, { w, 0.0f }, 1.3 * (1.0 + line.place) + 0.4 * width * line.pan - time * 0.16, 1.3, bright);
+            drawLine (g, line.shape, outStart, w, line.place * spread * open, height, swing, line.place * 1.4f, juce::FillType (fill), over == 1 ? 1.8f : 1.4f, open > 0.05f);
+        };
+        for (auto& line : above) voice (line);
+        drawLine (g, own, outStart, w, 0.0f, height, swing, 0.0f, juce::FillType (theme::ink.withAlpha (juce::jmap (shut, 1.0f, 0.25f + 0.75f * std::cos (angle)))), over == 1 ? 1.8f : 1.4f, open > 0.05f);
+        for (auto line = below.rbegin(); line != below.rend(); ++line) voice (*line);
     }
 
     // What it says under the lines.

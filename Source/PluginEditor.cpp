@@ -43,7 +43,6 @@ UnisonEditor::UnisonEditor (UnisonProcessor& p) : AudioProcessorEditor (p), proc
     processor.addChangeListener (this);
     setSize (windowWidth, windowHeight);
     refresh();
-    lastFrame = juce::Time::getMillisecondCounterHiRes();
     startTimerHz (60);
 }
 
@@ -111,10 +110,16 @@ void UnisonEditor::refresh()
 
 void UnisonEditor::timerCallback()
 {
-    const double now = juce::Time::getMillisecondCounterHiRes(), seconds = juce::jlimit (0.0, 0.1, (now - lastFrame) / 1000.0);
+    // Only where there's no screen to follow.
+    if (juce::Time::getMillisecondCounter() - lastRefresh > 200) frame (juce::Time::getMillisecondCounterHiRes() / 1000.0);
+}
+
+void UnisonEditor::frame (double now)
+{
+    const double seconds = juce::jlimit (0.0, 0.05, now - lastFrame);
     lastFrame = now;
     auto& player = processor.player;
-    stage.advance (seconds, isOn(), player.position(), player.takeLevel(), (float) detune.getValue(), (float) blend.getValue() / 100.0f, (float) width.getValue() / 100.0f);
+    stage.advance (seconds, isOn(), player.takeLevel(), (float) detune.getValue(), (float) blend.getValue() / 100.0f, (float) width.getValue() / 100.0f);
     const float alive = juce::jlimit (0.0f, 1.0f, stage.getBloom());
     for (auto* d : dials) d->setAlive (d == &volume ? 0.0f : alive);
     const auto label = player.isPreviewing() ? "Stop" : "Play";

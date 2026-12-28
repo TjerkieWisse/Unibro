@@ -26,6 +26,7 @@ public:
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refresh(); }
     void timerCallback() override;
+    void frame (double now); // in seconds
     void refresh();
     void browse();
     void save();
@@ -46,6 +47,8 @@ private:
     std::array<Dial*, 6> dials { &voices, &detune, &width, &blend, &drift, &volume };
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> attachments;
     double lastFrame = 0.0;
+    juce::uint32 lastRefresh = 0;
+    juce::VBlankAttachment screen { this, [this] (double now) { lastRefresh = juce::Time::getMillisecondCounter(); frame (now); } }; // exactly once per picture on the screen
     std::unique_ptr<juce::FileChooser> chooser;
     juce::TooltipWindow tooltips { this, 900 };
 

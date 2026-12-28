@@ -17,14 +17,15 @@ inline juce::Colour flow (double at)
                                           juce::Colour (0xffffb547), juce::Colour (0xffff5c8a) };
     at -= std::floor (at / 5.0) * 5.0;
     const int i = std::min (4, (int) at);
-    return colours[i].interpolatedWith (colours[(i + 1) % 5], (float) (at - i));
+    const float part = (float) (at - i);
+    return colours[i].interpolatedWith (colours[(i + 1) % 5], part * part * (3.0f - 2.0f * part)); // (no corners)
 }
 
 // From one point to another, showing `span` colours, starting at `at`.
 inline juce::ColourGradient flowGradient (juce::Point<float> a, juce::Point<float> b, double at, double span, float alpha = 1.0f)
 {
     juce::ColourGradient g (flow (at).withMultipliedAlpha (alpha), a, flow (at + span).withMultipliedAlpha (alpha), b, false);
-    constexpr int stops = 8;
+    constexpr int stops = 12;
     for (int i = 1; i < stops; ++i) g.addColour ((double) i / stops, flow (at + span * i / stops).withMultipliedAlpha (alpha));
     return g;
 }
